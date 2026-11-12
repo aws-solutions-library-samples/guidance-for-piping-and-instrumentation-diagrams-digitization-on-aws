@@ -1,12 +1,18 @@
-"""pidtwin command line: digitizer output -> plant graph.
+"""pidtwin command line: digitizer output -> plant graph -> match against a scan.
 
   pidtwin build results/1.Claude_Sonnet_55.json [...]     -> <input>.graph.json per sheet (+ issues)
   pidtwin merge a.graph.json b.graph.json -o plant.graph.json
   pidtwin validate plant.graph.json
   pidtwin dexpi plant.graph.json -o plant.dexpi.xml
   pidtwin dot plant.graph.json -o plant.dot                (Graphviz topology view)
+  pidtwin simulate plant.graph.json -o scene.graph.json [--seed 0]   (+ scene.truth.json)
+  pidtwin match scene.graph.json plant.graph.json -o match.json [--fixes fixes.json] [--truth scene.truth.json]
+  pidtwin review match.json scene.graph.json plant.graph.json -o review.html [--fixes fixes.json]
 
 Digitizing images is separate: python -m pidtwin.digitize.pipeline (see its docstring).
+fixes.json (human corrections, re-run match after editing):
+  {"match": [[scene_id, pid_id], ...], "forbid": [[scene_id, pid_id], ...],
+   "extra": [scene ids with no P&ID counterpart], "missing": [P&ID ids absent from the scan]}
 """
 import argparse
 import json
@@ -70,6 +76,39 @@ def cmd_dot(a):
     print(f"wrote {out} (render with: dot -Tsvg {out} -o {Path(out).with_suffix('.svg')})")
 
 
+def cmd_simulate(a):
+    from .match.simulate import simulate
+    scene, truth = simulate(Graph.load(a.input), seed=a.seed)
+    scene.save(a.output)
+    tpath = f"{_stem(a.output)}.truth.json"
+    Path(tpath).write_text(json.dumps(truth, indent=2))
+    print(f"wrote {a.output} ({len(scene.nodes)} nodes) and {tpath}: "
+          f"{len(truth['hidden'])} hidden, {len(truth['extra'])} extra")
+
+
+def cmd_match(a):
+    from .match.matcher import evaluate, match
+    fixes = json.loads(Path(a.fixes).read_text()) if a.fixes else None
+    rep = match(Graph.load(a.scene), Graph.load(a.pid), fixes)
+    if a.truth:
+        rep["evaluation"] = evaluate(rep, json.loads(Path(a.truth).read_text()))
+    Path(a.output).write_text(json.dumps(rep, indent=2))
+    print(f"wrote {a.output}")
+    for k, v in rep["summary"].items():
+        print(f"  {k:24s} {v}")
+    if a.truth:
+        ev = rep["evaluation"]
+        print(f"  precision {ev['precision']}  recall {ev['recall']}  hidden flagged {ev['hidden_flagged']}  "
+              f"extra flagged {ev['extra_flagged']}")
+
+
+def cmd_review(a):
+    from .match.review import build_page
+    fixes = json.loads(Path(a.fixes).read_text()) if a.fixes else None
+    out = build_page(json.loads(Path(a.report).read_text()), Graph.load(a.scene), Graph.load(a.pid), a.output, fixes)
+    print(f"wrote {out} - open it in a browser, decide, then 'Download fixes.json'")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pidtwin", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -87,6 +126,17 @@ def main(argv=None):
     p.add_argument("input"); p.add_argument("-o", "--output"); p.set_defaults(fn=cmd_dexpi)
     p = sub.add_parser("dot", help="export a graph as Graphviz DOT")
     p.add_argument("input"); p.add_argument("-o", "--output"); p.set_defaults(fn=cmd_dot)
+    p = sub.add_parser("simulate", help="synthetic scan graph with ground truth, for testing match")
+    p.add_argument("input"); p.add_argument("-o", "--output", required=True); p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=cmd_simulate)
+    p = sub.add_parser("match", help="match a scene graph to a P&ID graph")
+    p.add_argument("scene"); p.add_argument("pid"); p.add_argument("-o", "--output", required=True)
+    p.add_argument("--fixes"); p.add_argument("--truth")
+    p.set_defaults(fn=cmd_match)
+    p = sub.add_parser("review", help="HTML page to review a match report and write fixes.json")
+    p.add_argument("report"); p.add_argument("scene"); p.add_argument("pid")
+    p.add_argument("-o", "--output", required=True); p.add_argument("--fixes", help="earlier fixes to start from")
+    p.set_defaults(fn=cmd_review)
     a = ap.parse_args(argv)
     a.fn(a)
 

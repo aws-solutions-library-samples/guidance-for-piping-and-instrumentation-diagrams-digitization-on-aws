@@ -1,13 +1,12 @@
-"""Canonical plant graph built from digitized P&ID sheets.
+"""Canonical plant graph shared by the P&ID side and the scan (scene) side.
 
-Convention:
+Convention (both sides must follow it, or matching fails):
 - Nodes are physical things: equipment, valves, instruments, fittings, tees, off-page connectors,
   open line ends, and pipe segments. A pipe segment runs between two adjacent non-pipe nodes, so
   every run is cut at each inline component and at each tee.
-- Edges are direct contact. kind "process" = piping, "impulse" = instrument tubing (physical),
-  "signal" = information only.
-- Nodes carry bbox in sheet coords 0-1000. source "scene" and position (x, y, z in metres) are kept
-  so a graph built from a 3D scan can use the same schema.
+- Edges are direct contact. kind "process" = piping, "impulse" = instrument tubing (physical, may be
+  visible in a scan), "signal" = information only (never visible in a scan; ignored by matching).
+- P&ID nodes carry bbox in sheet coords 0-1000; scene nodes carry position (x, y, z) in metres.
 """
 from collections import defaultdict
 from typing import Literal

@@ -9,6 +9,8 @@ from pidtwin.graph.build import build_graph, parse_line_number
 from pidtwin.graph.dexpi import _chains, to_proteus
 from pidtwin.graph.merge import merge
 from pidtwin.graph.validate import validate
+from pidtwin.match.matcher import evaluate, match
+from pidtwin.match.simulate import simulate
 
 # Claude Sonnet 5.5 result for samples/synthetic_pid_1001.png
 SHEET = json.loads((Path(__file__).parent / "data" / "synthetic.sonnet.digitized.json").read_text())
@@ -183,6 +185,56 @@ class Dot(unittest.TestCase):
         self.assertIn('label="4\\"-P-100"', dot)
         self.assertIn("style=dashed", dot)  # PI-1 signal
         self.assertNotIn('"P1"', dot)
+
+class Match(unittest.TestCase):
+    def setUp(self):
+        self.pid = build_graph(SHEET)
+
+    def test_clean_scan_matches_almost_everything(self):
+        scene, truth = simulate(self.pid, seed=1, p_hide=0, p_extra=0, p_split=0.2, p_ocr_error=0)
+        ev = evaluate(match(scene, self.pid), truth)
+        self.assertGreaterEqual(ev["precision"], 0.97)
+        self.assertGreaterEqual(ev["recall"], 0.97)
+
+    def test_noisy_scan_flags_hidden_items(self):
+        # the sample sheet has only four inline valves, so hide more of them than the default rate
+        hits = total = 0
+        for seed in range(6):
+            scene, truth = simulate(self.pid, seed=seed, p_hide=0.3)
+            rep = match(scene, self.pid)
+            ev = evaluate(rep, truth)
+            self.assertGreaterEqual(ev["precision"], 0.85, ev)
+            h, n = map(int, ev["hidden_flagged"].split("/"))
+            hits, total = hits + h, total + n
+        self.assertGreaterEqual(hits / total, 0.6)
+
+    def test_review_page_embeds_report_and_fixes(self):
+        import re, tempfile
+        from pidtwin.match.review import build_page
+        scene, truth = simulate(self.pid, seed=0)
+        rep = match(scene, self.pid)
+        with tempfile.TemporaryDirectory() as d:
+            html = build_page(rep, scene, self.pid, Path(d) / "r.html", {"extra": ["S1"]}).read_text()
+        data = json.loads(re.search(r"const D = (.*?);\nconst fixes", html, re.S).group(1))
+        self.assertEqual(data["fixes"], {"extra": ["S1"]})
+        self.assertEqual(len(data["report"]["inconsistencies"]["pid_not_observed"]),
+                         rep["summary"]["pid_not_observed"])
+        self.assertNotIn("</script", html.split("<script>", 1)[1].rsplit("</script>", 1)[0])
+
+    def test_fixes_are_respected(self):
+        # few readable tags and classes, so some matches go wrong without fixes
+        scene, truth = simulate(self.pid, seed=2, p_tag=0.1, p_class=0.5)
+        rep = match(scene, self.pid)
+        wrong = [i for i in rep["matches"] if truth["map"].get(i["scene"]) != i["pid"]]
+        self.assertTrue(wrong)
+        fixes = {"match": [[i["scene"], truth["map"][i["scene"]]] for i in wrong if truth["map"].get(i["scene"])],
+                 "extra": [i["scene"] for i in wrong if not truth["map"].get(i["scene"])]}
+        rep2 = match(scene, self.pid, fixes)
+        got = {i["scene"]: i["pid"] for i in rep2["matches"]}
+        for s, p in fixes["match"]:
+            self.assertEqual(got[s], p)
+        self.assertGreaterEqual(evaluate(rep2, truth)["precision"], evaluate(rep, truth)["precision"])
+
 
 
 if __name__ == "__main__":
