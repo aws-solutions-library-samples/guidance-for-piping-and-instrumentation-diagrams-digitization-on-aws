@@ -16,9 +16,11 @@ Matching is seed-and-grow, which stays local and so scales with the number of ed
               bridged and reported;
 4. reseed   - when growth stalls (disconnected parts without anchors), the most distinctive
               remaining pair by local structure seeds the next growth.
-The report lists the paper's inconsistency types (Armangeon et al. 2026) for human correction:
-P&ID items not observed, scene items without counterpart, connections not preserved, plus
-low-margin matches. Corrections go back in via --fixes and the match is re-run.
+The reviewer-facing report follows Armangeon et al. 2026 ("An Industrial Dataset for Scene
+Acquisitions and Functional Schematics Alignment", arXiv:2602.15584), which names three
+inconsistency kinds: scene nodes paired with the same P&ID node, a P&ID node with no scene
+counterpart, and an edge not preserved. The report also notes low-margin matches. Corrections
+go back in via --fixes and the match is re-run.
 """
 from collections import Counter, defaultdict
 
@@ -335,16 +337,36 @@ class Matcher:
                    else "marked missing by reviewer" if p in self.missing
                    else "no piping connection on the P&ID" if not P.degree(p) else "not reached")
             not_seen.append({"pid": p, "category": n.category, "tag": n.tag, "reason": why})
-        extra = [{"scene": s, "category": n.category, "tag": n.tag,
-                  "reason": "bridged: inline item with no P&ID counterpart" if s in self.extra else "not matched"}
-                 for s, n in S.nodes.items() if s not in m]
+        # type 1: an unmatched scene component whose matched neighbours all point to one P&ID
+        # item is likely another part of it (segmentation split it in two)
+        extra = []
+        for s, n in S.nodes.items():
+            if s in m:
+                continue
+            pid_nbrs = {m[nb] for nb in S.adj.get(s, {}) if nb in m}
+            if s in self.extra:
+                reason = "bridged: inline item with no P&ID counterpart"
+                suspected_part_of = None
+            elif len(pid_nbrs) == 1 and P.nodes[next(iter(pid_nbrs))].category == n.category \
+                    and n.category != "fitting":
+                part = next(iter(pid_nbrs))
+                reason = f"possibly another part of {part} (same category, no other P&ID neighbour)"
+                suspected_part_of = part
+            else:
+                reason = "not matched"
+                suspected_part_of = None
+            row = {"scene": s, "category": n.category, "tag": n.tag, "reason": reason}
+            if suspected_part_of:
+                row["suspected_part_of"] = suspected_part_of
+            extra.append(row)
+        split_suggested = sum(1 for r in extra if "suspected_part_of" in r)
         ambiguous = [i for i in self.info.values() if i["how"] in ("grow", "seed") and i["margin"] < MARGIN]
         how = Counter(i["how"] for i in self.info.values())
         return {
             "summary": {"scene_components": len(S.nodes), "pid_components": len(P.nodes), "matched": len(m),
                         "by_method": dict(how), "pid_not_observed": len(not_seen), "scene_unmatched": len(extra),
                         "edges_not_preserved": len(broken), "pid_connections_missing": len(missing_conn),
-                        "ambiguous": len(ambiguous)},
+                        "ambiguous": len(ambiguous), "split_suggested": split_suggested},
             "matches": sorted(self.info.values(), key=lambda i: i["scene"]),
             "pipes": pipes,
             "inconsistencies": {"pid_not_observed": not_seen, "scene_unmatched": extra,

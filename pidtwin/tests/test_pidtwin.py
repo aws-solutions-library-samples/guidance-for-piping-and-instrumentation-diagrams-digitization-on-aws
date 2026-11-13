@@ -237,5 +237,25 @@ class Match(unittest.TestCase):
 
 
 
+    def test_scene_split_in_two_is_flagged_as_a_split(self):
+        # Equipment the scanner saw as two blobs: the extra one, attached only to the matched
+        # original, is flagged as suspected_part_of it (Armangeon et al. 2026, inconsistency type 1).
+        from pidtwin.graph.schema import Edge, Graph, Node
+        rename = {n.id: f"S{i + 1}" for i, n in enumerate(self.pid.nodes)}
+        tag_id = {n.tag: n.id for n in self.pid.nodes if n.tag}
+        nodes = [Node(id=rename[n.id], category=n.category, tag=n.tag if n.tag == "V-101" else None,
+                      position=[0, 0, 0] if n.category not in ("pipe", "end") else None) for n in self.pid.nodes]
+        edges = [Edge(src=rename[e.src], dst=rename[e.dst], kind=e.kind) for e in self.pid.edges]
+        v = rename[tag_id["V-101"]]
+        nodes += [Node(id="X", category="equipment", position=[0, 0, 0]), Node(id="Xp", category="pipe")]
+        edges += [Edge(src="X", dst="Xp"), Edge(src="Xp", dst=v)]
+        rep = match(Graph(source="scene", nodes=nodes, edges=edges), self.pid)
+        self.assertEqual(rep["summary"]["split_suggested"], 1)
+        suspect = [r for r in rep["inconsistencies"]["scene_unmatched"] if r.get("suspected_part_of")]
+        self.assertEqual(suspect, [{"scene": "X", "category": "equipment", "tag": None,
+                                    "reason": "possibly another part of V-101 (same category, no other P&ID neighbour)",
+                                    "suspected_part_of": "V-101"}])
+
+
 if __name__ == "__main__":
     unittest.main()
