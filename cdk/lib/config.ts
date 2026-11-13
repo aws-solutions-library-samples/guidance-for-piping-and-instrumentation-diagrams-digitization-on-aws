@@ -14,6 +14,32 @@ export interface DigitizationConfig {
   pdf: { dpi: number; maxPages: number };
 }
 
+/** The scan side (docs/SCAN_MATCHING.md); enabled: false deploys none of it. */
+export interface ScanConfig {
+  enabled: boolean;
+  /** Bedrock model that classifies segmented components; null/classify false = geometry only. */
+  modelId: string;
+  classify: boolean;
+  /** Working resolution of segmentation, in metres. */
+  voxel: number;
+  /** Parallel classification calls per scan. */
+  workers: number;
+  /**
+   * Which plant graph a scan is matched against: an s3:// URI, a digitization execution name,
+   * "latest" (the most recent plant.graph.json in the output bucket), or null for no matching.
+   */
+  plantGraph: string | null;
+  /** Largest scan accepted, in MiB (a cheap check before the session starts). */
+  maxScanMb: number;
+  /**
+   * Largest scan accepted, in points. Segmentation needs about 350 bytes per point of the
+   * voxel-downsampled cloud, and an AgentCore session has 8 GB.
+   */
+  maxScanPoints: number;
+  scanTimeoutMinutes: number;
+  uploadTrigger: { enabled: boolean; prefix: string };
+}
+
 export interface StackConfig {
   /** Empty vpcId: the stack creates its own isolated VPC. Otherwise the existing VPC and subnets are used. */
   vpc: {
@@ -26,6 +52,7 @@ export interface StackConfig {
   };
   endpoints: EndpointFlags;
   digitization: DigitizationConfig;
+  scan: ScanConfig;
   orchestration: {
     maxConcurrentSheets: number;
     sheetTimeoutMinutes: number;
@@ -61,11 +88,8 @@ function merge<T>(base: T, over: any): T {
   return out;
 }
 
-/** cdk/config.json over the defaults in config.json.template; config.json is optional. */
-export function loadConfig(): StackConfig {
-  const file = path.join(__dirname, '..', 'config.json');
-  const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const cfg = merge(DEFAULTS, user);
+/** Checks a config and returns it, so a bad config fails at synth rather than at deploy. */
+export function validateConfig(cfg: StackConfig): StackConfig {
   const d = cfg.digitization;
   if (!d.allowedModelIds.includes(d.modelId)) {
     throw new Error(`digitization.modelId ${d.modelId} must be one of digitization.allowedModelIds`);
@@ -76,10 +100,43 @@ export function loadConfig(): StackConfig {
   if (cfg.orchestration.sheetTimeoutMinutes < 5 || cfg.orchestration.sheetTimeoutMinutes > 465) {
     throw new Error('orchestration.sheetTimeoutMinutes must be between 5 and 465 (AgentCore sessions last at most 8 hours)');
   }
+  const s = cfg.scan;
+  if (s.enabled) {
+    if (s.classify && !d.allowedModelIds.includes(s.modelId)) {
+      throw new Error(`scan.modelId ${s.modelId} must be one of digitization.allowedModelIds`);
+    }
+    if (s.voxel < 0.002 || s.voxel > 0.2) {
+      throw new Error('scan.voxel must be between 0.002 and 0.2 metres');
+    }
+    if (s.maxScanPoints < 1e5 || s.maxScanPoints > 1e9) {
+      throw new Error('scan.maxScanPoints must be between 100,000 and 1,000,000,000');
+    }
+    if (s.scanTimeoutMinutes < 5 || s.scanTimeoutMinutes > 465) {
+      throw new Error('scan.scanTimeoutMinutes must be between 5 and 465 (AgentCore sessions last at most 8 hours)');
+    }
+    if (s.uploadTrigger.enabled && cfg.orchestration.uploadTrigger.enabled
+        && s.uploadTrigger.prefix === cfg.orchestration.uploadTrigger.prefix) {
+      throw new Error('scan.uploadTrigger.prefix must differ from orchestration.uploadTrigger.prefix, '
+        + 'or one upload would start both workflows');
+    }
+  }
   if (cfg.sdma.enabled && (!cfg.sdma.contentBucketName || !cfg.sdma.trustedRoleArns.length)) {
     throw new Error('sdma.enabled needs sdma.contentBucketName and sdma.trustedRoleArns (see docs/SDMA_CONNECTOR.md)');
   }
   return cfg;
+}
+
+/** cdk/config.json over the defaults in config.json.template; config.json is optional. */
+export function loadConfig(): StackConfig {
+  const file = path.join(__dirname, '..', 'config.json');
+  const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  return validateConfig(merge(DEFAULTS, user));
+}
+
+/** The per-execution part of the scan config, as the PrepareScan Lambda receives it. */
+export function scanDefaults(s: ScanConfig): Pick<ScanConfig, 'modelId' | 'classify' | 'voxel' | 'workers' | 'plantGraph'> {
+  const { modelId, classify, voxel, workers, plantGraph } = s;
+  return { modelId, classify, voxel, workers, plantGraph };
 }
 
 /** The per-execution part of the config, as the PrepareInput Lambda receives it. */

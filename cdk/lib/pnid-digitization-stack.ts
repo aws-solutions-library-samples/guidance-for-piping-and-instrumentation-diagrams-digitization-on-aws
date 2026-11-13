@@ -11,6 +11,7 @@ import { FunctionsConstruct } from './constructs/functions';
 import { NetworkingConstruct } from './constructs/networking';
 import { suppressCdkHelperFindings } from './nag';
 import { OrchestrationConstruct } from './constructs/orchestration';
+import { ScanConstruct } from './constructs/scanner';
 import { StorageConstruct } from './constructs/storage';
 
 const HEARTBEAT_SECONDS = 60;
@@ -65,6 +66,27 @@ export class PNIDDigitizationStack extends cdk.Stack {
       heartbeatTimeout: cdk.Duration.seconds(HEARTBEAT_SECONDS * 5),
       uploadTrigger: config.orchestration.uploadTrigger,
     });
+
+    if (config.scan.enabled) {
+      const scan = new ScanConstruct(this, 'Scan', {
+        inputBucket: storage.inputBucket,
+        outputBucket: storage.outputBucket,
+        scan: config.scan,
+        allowedModelIds: config.digitization.allowedModelIds,
+        sdma: config.sdma,
+        heartbeatSeconds: HEARTBEAT_SECONDS,
+        vpcConfig,
+      });
+      new cdk.CfnOutput(this, 'ScanUsage', {
+        value: (config.scan.uploadTrigger.enabled
+          ? `Upload a point cloud (LAS, LAZ, PLY or E57) to s3://${storage.inputBucket.bucketName}/`
+            + `${config.scan.uploadTrigger.prefix} to start, or start `
+          : 'Start ')
+          + `${scan.stateMachine.stateMachineName} with {"bucket": "${storage.inputBucket.bucketName}", `
+          + '"key": "<key>"}. Results: scene graph, match report and review page under <execution name>/scan/',
+        description: 'How to match a 3D scan against the digitized P&IDs',
+      });
+    }
 
     this.stateMachine = orchestration.stateMachine;
     this.outputBucket = storage.outputBucket;

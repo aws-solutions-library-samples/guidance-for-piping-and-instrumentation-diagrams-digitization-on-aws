@@ -35,6 +35,21 @@
       "maxPages": 50
     }
   },
+  "scan": {
+    "enabled": false,
+    "modelId": "us.anthropic.claude-sonnet-5-5",
+    "classify": true,
+    "voxel": 0.01,
+    "workers": 6,
+    "plantGraph": "latest",
+    "maxScanMb": 2048,
+    "maxScanPoints": 20000000,
+    "scanTimeoutMinutes": 120,
+    "uploadTrigger": {
+      "enabled": true,
+      "prefix": "scans/"
+    }
+  },
   "orchestration": {
     "maxConcurrentSheets": 4,
     "sheetTimeoutMinutes": 120,

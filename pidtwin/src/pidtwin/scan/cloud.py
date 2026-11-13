@@ -3,6 +3,7 @@
 Every reader returns a dict with "xyz" (n, 3) float64 metres and, when the file has them,
 "rgb" (n, 3) uint8 and "intensity" (n,) float32 in [0, 1].
 """
+import re
 from pathlib import Path
 
 import numpy as np
@@ -113,6 +114,23 @@ def _read_e57(path):
         if parts[k] and sum(len(p) for p in parts[k]) == n:
             out[k] = np.concatenate(parts[k])
     return out
+
+
+def point_count(path):
+    """Points in a cloud, from its header where the format has one (LAS/LAZ, PLY), else None.
+    Cheap: no points are read, so a caller can refuse a file too big for its memory."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in (".las", ".laz"):
+        import laspy
+        with laspy.open(str(path)) as f:
+            return int(f.header.point_count)
+    if suffix == ".ply":
+        with path.open("rb") as fh:
+            head = fh.read(65536)
+        m = re.search(rb"element\s+vertex\s+(\d+)", head)
+        return int(m.group(1)) if m else None
+    return None
 
 
 def voxel_downsample(xyz, size):

@@ -41,6 +41,11 @@ physical item, with pipes cut at every inline item and at every tee. The graph i
 the same rules and exported as DEXPI-style Proteus XML. Sheets of one drawing set are stitched into
 a plant graph through off-page connectors and shared equipment tags.
 
+A plant's P&IDs record what was designed; a laser scan records what was built. With
+`scan.enabled` in `cdk/config.json`, the Guidance also segments a point cloud into a graph of the
+same kind, matches it against the plant graph, and reports where the drawing and the plant disagree
+(see [Matching a 3D scan](docs/SCAN_MATCHING.md)). It is off by default.
+
 This replaces version 1 of this Guidance, which combined three separate components: a trained
 symbol detector on a SageMaker endpoint, Bedrock Data Automation for OCR, and OpenCV line
 detection. The new approach needs no training data and no always-on endpoint, and it is far more
@@ -393,6 +398,7 @@ From `cdk/`, `npm test` type-checks the CDK app and runs the same tests.
 - [How digitization works](docs/DIGITIZATION_PIPELINE.md): detect, trace and review stages; which steps are model calls
 - [Configuration](docs/CONFIGURATION.md): deployment and per-run settings, choosing a model, networking
 - [API reference](docs/API_REFERENCE.md): workflow input, Lambda and agent payloads, output formats, graph convention
+- [Matching a 3D scan](docs/SCAN_MATCHING.md): segment a laser scan into the same kind of graph and compare it with the P&IDs (optional)
 - [SDMA connector](docs/SDMA_CONNECTOR.md): digitize drawings uploaded to Spatial Data Management on AWS (optional)
 - [Troubleshooting](docs/TROUBLESHOOTING.md): model access, throttling, timeouts, failed sheets
 - [CDK stack](cdk/README.md): what the stack creates and how the code is packaged

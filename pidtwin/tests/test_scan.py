@@ -11,6 +11,7 @@ except ImportError:  # pragma: no cover
     np = None
 
 if np is not None:
+    from pidtwin.graph.schema import Graph
     from pidtwin.graph.validate import validate
     from pidtwin.scan import geometry as geo
     from pidtwin.scan.cloud import read_cloud, voxel_downsample, write_las
@@ -272,6 +273,65 @@ class Classify(unittest.TestCase):
         self.assertEqual(by["V1"].dexpi_class, "GateValve")
         self.assertEqual(by["V1"].tag, "HV-101")
         self.assertEqual(by["E1"].dexpi_class, "Tank")
+
+
+@unittest.skipIf(np is None, "needs pip install -e '.[scan]'")
+class Job(unittest.TestCase):
+    """process_scan() wiring: artifacts written, summary shape, match only with a plant graph."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def _cloud(self, plant=True):
+        """A scan of the sample plant, or (plant=False) of two bare pipes: fast, nothing to match."""
+        from pidtwin.scan.cloud import write_las
+        if plant:
+            m = build_plant(density=3_000).m
+            pts, nrm, rgb, lab = m.arrays()
+            stations = [(x, y, STATION_HEIGHT) for x, y in STATIONS]
+        else:
+            m = geo.Model(0, 20_000)
+            m.add("p1", (150, 150, 150), geo.cylinder, (0, 0, 1), (3, 0, 1), 0.0445)
+            m.add("p2", (150, 150, 150), geo.cylinder, (0, 1, 1), (3, 1, 1), 0.0445)
+            m.add("floor", (120, 120, 120), geo.rect, (1.5, 0.5, 0), (0, 0, 1), (0, 1, 0), 6.0, 4.0)
+            pts, nrm, rgb, lab = m.arrays()
+            stations = [(1.5, -2.0, 1.6)]
+        s = scan(pts, nrm, rgb, lab, stations)
+        path = Path(self.dir.name) / "scan.laz"
+        write_las(path, s["xyz"], s["rgb"], s["intensity"])
+        return path
+
+    def run_job(self, cloud, plant_graph=None):
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan.job import process_scan
+        out = Path(self.dir.name) / "out"
+        summary = process_scan(cloud, LocalSink(f"{out}/"), model_id=None, plant_graph=plant_graph,
+                               classify=False, logger=lambda *_: None)
+        return summary, out
+
+    def test_segment_only_writes_the_scene_graph_and_points(self):
+        summary, out = self.run_job(self._cloud(plant=False))
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["issues.json", "scene.graph.json", "scene.points.npz"])
+        self.assertIsNone(summary["match"])
+        self.assertEqual((summary["usd"], summary["model_id"]), (0.0, None))
+        self.assertGreater(summary["points"], summary["working_points"])  # downsampled
+        info = np.load(out / "scene.points.npz", allow_pickle=True)
+        ids = {n.id for n in Graph.load(out / "scene.graph.json").nodes}
+        self.assertTrue(set(info["labels"]) - {""} <= ids)
+
+    def test_with_a_plant_graph_it_matches_and_writes_the_review_page(self):
+        from pidtwin.graph.build import build_graph
+        sheet = json.loads((Path(__file__).parent / "data" / "synthetic.sonnet.digitized.json").read_text())
+        summary, out = self.run_job(self._cloud(), plant_graph=build_graph(sheet))
+        self.assertLessEqual({"match.json", "review.html"}, {p.name for p in out.iterdir()})
+        self.assertIn("const D = ", (out / "review.html").read_text())
+        # classify=False, so no tags were read: the matcher has no anchor and reports the P&ID side
+        # as not observed. Anchoring is covered by SegmentSyntheticScan.test_matches_the_digitized_sheet.
+        m = summary["match"]
+        self.assertGreater(m["scene_components"], 0)
+        self.assertEqual(m["pid_components"], m["pid_not_observed"] + m["matched"])
 
 
 if __name__ == "__main__":

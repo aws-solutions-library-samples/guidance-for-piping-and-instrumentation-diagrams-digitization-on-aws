@@ -47,6 +47,17 @@ class FakeS3:
     def get_object(self, Bucket, Key):
         return {"Body": io.BytesIO(self.objects[Bucket, Key])}
 
+    def get_paginator(self, _name):
+        objects = self.objects
+
+        class Pager:
+            def paginate(self, Bucket, **kw):
+                import datetime
+                items = [{"Key": k, "LastModified": datetime.datetime(2026, 1, 1) + datetime.timedelta(days=i)}
+                         for i, (b, k) in enumerate(objects) if b == Bucket]
+                return [{"Contents": items}]
+        return Pager()
+
     def copy_object(self, Bucket, Key, CopySource):
         from botocore.exceptions import ClientError
         src = CopySource["Bucket"], CopySource["Key"]
@@ -332,6 +343,87 @@ class SdmaStages(unittest.TestCase):
             self.assertIn(("out", f"r1/{name}"), s3.objects)
         with self.assertRaises(ValueError):
             mod.lambda_handler({"s3Uri": "s3://other/x"}, None)
+
+
+SCAN_DEFAULTS = {"modelId": ALLOWED[0], "classify": True, "voxel": 0.01, "workers": 6, "plantGraph": "latest"}
+
+
+class PrepareScan(unittest.TestCase):
+    def setUp(self):
+        self.mod = load("prepare_scan", {"INPUT_BUCKET": "in", "OUTPUT_BUCKET": "out",
+                                         "SOURCE_BUCKETS": json.dumps(["in", "sdma"]),
+                                         "DEFAULT_CONFIG": json.dumps(SCAN_DEFAULTS),
+                                         "ALLOWED_MODEL_IDS": json.dumps(ALLOWED), "MAX_SCAN_MB": "1"})
+        self.mod.s3.objects["in", "scans/area-7.laz"] = b"x" * 1000
+        self.mod.s3.objects["in", "scans/area-7.dwg"] = b"x" * 1000
+        self.mod.s3.objects["out", "run-1/plant.graph.json"] = b'{"nodes": []}'
+
+    def run_it(self, **over):
+        return self.mod.lambda_handler({"bucket": "in", "key": "scans/area-7.laz", "config": {},
+                                        "executionName": "ex", **over}, None)
+
+    def test_resolves_latest_plant_graph_and_writes_the_manifest(self):
+        out = self.run_it()
+        self.assertEqual(out["scan"], {"scanId": "area-7", "scanBucket": "in", "scanKey": "scans/area-7.laz",
+                                       "outputPrefix": "ex/scan/"})
+        self.assertEqual(out["config"]["plantGraph"], "s3://out/run-1/plant.graph.json")
+        self.assertEqual(out["source"]["bytes"], 1000)
+        self.assertIn(("out", "ex/input.json"), self.mod.s3.objects)
+
+    def test_plant_graph_by_execution_name_or_uri_or_none(self):
+        self.assertEqual(self.run_it(config={"plantGraph": "run-1"})["config"]["plantGraph"],
+                         "s3://out/run-1/plant.graph.json")
+        self.assertEqual(self.run_it(config={"plantGraph": "s3://out/run-1/plant.graph.json"})["config"]["plantGraph"],
+                         "s3://out/run-1/plant.graph.json")
+        self.assertIsNone(self.run_it(config={"plantGraph": None})["config"]["plantGraph"])
+
+    def test_bad_input_and_config_are_rejected(self):
+        bad = [
+            ({"key": "scans/area-7.dwg"}, "unsupported file type"),
+            ({"bucket": "elsewhere"}, "input bucket"),
+            ({"key": "scans/missing.laz"}, "not found"),
+            ({"config": {"voxel": 5}}, "voxel"),
+            ({"config": {"workers": 0}}, "workers"),
+            ({"config": {"modelId": "us.example.unlisted"}}, "not allowed"),
+            ({"config": {"plantGraph": "s3://other/plant.graph.json"}}, "output bucket"),
+            ({"config": {"plantGraph": "nope"}}, "not found"),
+        ]
+        for over, msg in bad:
+            with self.subTest(over=over), self.assertRaises(self.mod.InputError) as cm:
+                self.run_it(**over)
+            self.assertIn(msg, str(cm.exception))
+
+    def test_oversized_scan_is_rejected(self):
+        self.mod.s3.objects["in", "scans/big.laz"] = b"x" * (2 * 1024 * 1024)
+        with self.assertRaises(self.mod.InputError) as cm:
+            self.run_it(key="scans/big.laz")
+        self.assertIn("the limit is", str(cm.exception))
+
+    def test_no_plant_graph_anywhere_is_an_error_for_latest(self):
+        del self.mod.s3.objects["out", "run-1/plant.graph.json"]
+        with self.assertRaises(self.mod.InputError) as cm:
+            self.run_it()
+        self.assertIn("digitize the P&IDs first", str(cm.exception))
+
+
+class DispatchScan(unittest.TestCase):
+    def test_session_differs_per_retry_and_rejection_raises(self):
+        mod = load("dispatch_scan", {"AGENT_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-east-1:1:runtime/r"})
+        sessions, reply = [], {"status": "accepted"}
+
+        class Agent:
+            def invoke_agent_runtime(self, **kw):
+                sessions.append(kw["runtimeSessionId"])
+                return {"response": io.BytesIO(json.dumps(reply).encode())}
+        mod.agentcore = Agent()
+        scan = {"scanId": "a", "scanBucket": "in", "scanKey": "scans/a.laz", "outputPrefix": "ex/scan/"}
+        event = {"taskToken": "t", "execution": "ex", "bucket": "out", "scan": scan, "config": {}}
+        mod.lambda_handler(event, None)
+        mod.lambda_handler({**event, "retryCount": 1}, None)
+        self.assertEqual(len(set(sessions)), 2)
+        reply = {"status": "rejected"}
+        with self.assertRaises(RuntimeError):
+            mod.lambda_handler(event, None)
 
 
 if __name__ == "__main__":
