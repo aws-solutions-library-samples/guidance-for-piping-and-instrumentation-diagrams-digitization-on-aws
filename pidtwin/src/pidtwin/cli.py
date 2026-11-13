@@ -6,6 +6,7 @@
   pidtwin dexpi plant.graph.json -o plant.dexpi.xml
   pidtwin dot plant.graph.json -o plant.dot                (Graphviz topology view)
   pidtwin segment scan.laz -o scene.graph.json [--voxel 0.01]       (LAS/LAZ/PLY/E57 -> scene graph)
+  pidtwin classify scene.graph.json scene.points.npz scan.laz       (Bedrock: type, DEXPI class, tags)
   pidtwin simulate plant.graph.json -o scene.graph.json [--seed 0]   (+ scene.truth.json)
   pidtwin match scene.graph.json plant.graph.json -o match.json [--fixes fixes.json] [--truth scene.truth.json]
   pidtwin review match.json scene.graph.json plant.graph.json -o review.html [--fixes fixes.json]
@@ -96,6 +97,20 @@ def cmd_segment(a):
     _print_issues(validate(g))
 
 
+def cmd_classify(a):
+    from .scan.classify import MODELS, classify
+    from .scan.cloud import read_cloud
+    import numpy as np
+    graph = Graph.load(a.scene)
+    info = np.load(a.points, allow_pickle=True)
+    cloud = read_cloud(a.cloud)
+    idx = info["index"]
+    P = cloud["xyz"][idx]
+    rgb = cloud.get("rgb", np.full((len(cloud["xyz"]), 3), 200, np.uint8))[idx]
+    classify(graph, info["labels"], P, rgb, model_id=MODELS[a.model], workers=a.workers)
+    graph.save(a.output or a.scene)
+
+
 def cmd_simulate(a):
     from .match.simulate import simulate
     scene, truth = simulate(Graph.load(a.input), seed=a.seed)
@@ -151,6 +166,13 @@ def main(argv=None):
     p.add_argument("--voxel", type=float, default=0.01, help="working resolution in metres")
     p.add_argument("--points", help="also write the working points and their node ids (.npz)")
     p.set_defaults(fn=cmd_segment)
+    p = sub.add_parser("classify", help="fill in types, DEXPI classes and tags with a Bedrock model")
+    p.add_argument("scene"); p.add_argument("points"); p.add_argument("cloud")
+    from .scan.classify import DEFAULT_MODEL, MODELS
+    p.add_argument("--model", default=DEFAULT_MODEL, choices=sorted(MODELS))
+    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("-o", "--output", help="output graph (default: overwrite the input)")
+    p.set_defaults(fn=cmd_classify)
     p = sub.add_parser("simulate", help="synthetic scan graph with ground truth, for testing match")
     p.add_argument("input"); p.add_argument("-o", "--output", required=True); p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=cmd_simulate)

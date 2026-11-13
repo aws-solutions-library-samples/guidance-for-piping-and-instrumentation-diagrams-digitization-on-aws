@@ -15,6 +15,7 @@ if np is not None:
     from pidtwin.scan import geometry as geo
     from pidtwin.scan.cloud import read_cloud, voxel_downsample, write_las
     from pidtwin.scan.render import render
+    from pidtwin.scan.classify import classify, parse_json, render_views
     from pidtwin.scan.evaluate import evaluate
     from pidtwin.scan.segment import centre_line, find_floor, local_geometry, segment
     from pidtwin.scan.sizes import nominal_size
@@ -227,6 +228,50 @@ class SegmentSyntheticScan(unittest.TestCase):
     def truth_id(self, pid):
         inv = {r["found"]: r["truth"] for r in self.ev["rows"] if r["found"]}
         return inv.get(pid)
+
+
+@unittest.skipIf(np is None, "needs pip install -e '.[scan]'")
+class Classify(unittest.TestCase):
+    def test_parse_json_extracts_json_from_prose(self):
+        self.assertEqual(parse_json('ignore this {"type": "gate valve"} and more'),
+                         {"type": "gate valve"})
+        self.assertIsNone(parse_json("no json here"))
+
+    def test_render_views_returns_three_images(self):
+        rng = np.random.default_rng(0)
+        P = np.r_[rng.random((500, 3)), [[0.5, 0.5, 0.5]] + rng.normal(0, 0.03, (200, 3))]
+        rgb = np.full((len(P), 3), 150, np.uint8)
+        keep = np.r_[np.zeros(500, bool), np.ones(200, bool)]
+        views = render_views(P, rgb, keep, pad=0.3)
+        self.assertEqual(len(views), 3)
+        self.assertTrue(all(v.size[0] > 10 and v.size[1] > 10 for v in views))
+
+    def test_classify_updates_node_fields(self):
+        """classify() calls Bedrock Converse; here we mock it and check the nodes get updated."""
+        from unittest.mock import patch, MagicMock
+        from pidtwin.graph.schema import Graph, Node
+        g = Graph(source="scene", nodes=[
+            Node(id="V1", category="valve", position=[0, 0, 0]),
+            Node(id="E1", category="equipment", position=[5, 0, 0]),
+        ])
+        rng = np.random.default_rng(0)
+        P = np.r_[rng.normal([0, 0, 0], 0.1, (200, 3)), rng.normal([5, 0, 0], 0.5, (300, 3))]
+        rgb = np.full((len(P), 3), 150, np.uint8)
+        labels = np.array(["V1"] * 200 + ["E1"] * 300)
+        replies = iter([
+            '{"type": "gate valve", "dexpi_class": "GateValve", "tag": "HV-101"}',
+            '{"type": "storage tank", "dexpi_class": "Tank", "tag": null}',
+        ])
+        mock_brt = MagicMock()
+        mock_brt.converse = MagicMock(side_effect=lambda **kw: {
+            "output": {"message": {"content": [{"text": next(replies)}]}},
+            "usage": {"inputTokens": 100, "outputTokens": 20}})
+        with patch("pidtwin.scan.classify.get_client", return_value=mock_brt):
+            classify(g, labels, P, rgb, model_id="x", workers=1, logger=lambda *_: None)
+        by = g.by_id()
+        self.assertEqual(by["V1"].dexpi_class, "GateValve")
+        self.assertEqual(by["V1"].tag, "HV-101")
+        self.assertEqual(by["E1"].dexpi_class, "Tank")
 
 
 if __name__ == "__main__":
