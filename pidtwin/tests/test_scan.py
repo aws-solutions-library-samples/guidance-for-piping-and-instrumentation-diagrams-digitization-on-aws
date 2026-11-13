@@ -15,6 +15,9 @@ if np is not None:
     from pidtwin.scan import geometry as geo
     from pidtwin.scan.cloud import read_cloud, voxel_downsample, write_las
     from pidtwin.scan.render import render
+    from pidtwin.scan.evaluate import evaluate
+    from pidtwin.scan.segment import centre_line, find_floor, local_geometry, segment
+    from pidtwin.scan.sizes import nominal_size
     from pidtwin.scan.synthetic import STATION_HEIGHT, STATIONS, build_plant, scan
 
 
@@ -137,6 +140,93 @@ class SyntheticPlant(unittest.TestCase):
         seen = {self.plant.m.labels[i] for i in np.unique(s["labels"])}
         tagged = {x for x, n in self.plant.nodes.items() if n.get("tag")}
         self.assertEqual(tagged - seen, set())
+
+
+@unittest.skipIf(np is None, "needs pip install -e '.[scan]'")
+class SegmentParts(unittest.TestCase):
+    def test_nominal_size_snaps_to_standard_pipe(self):
+        self.assertEqual(nominal_size(0.0445), '3"')
+        self.assertEqual(nominal_size(0.0572), '4"')
+        self.assertIsNone(nominal_size(0.5))
+
+    def test_floor_plane(self):
+        rng = np.random.default_rng(0)
+        floor = np.c_[rng.random((5000, 2)) * 10, rng.normal(0.3, 0.002, 5000)]
+        stuff = rng.random((2000, 3)) * [10, 10, 3] + [0, 0, 0.4]
+        n, d = find_floor(np.vstack([floor, stuff]), 0.02, rng)
+        self.assertGreater(n[2], 0.999)
+        self.assertAlmostEqual(d, 0.3, delta=0.005)
+
+    def test_local_fit_finds_pipe_radius_and_axis(self):
+        from scipy.spatial import cKDTree
+        rng = np.random.default_rng(0)
+        p, _ = geo.cylinder(rng, 60_000, (0, 0, 0), (1, 0, 0), 0.0445)
+        p = p[p[:, 1] < 0.02]  # one side, as a scanner sees it
+        p += rng.normal(0, 0.0015, p.shape)
+        p = p[voxel_downsample(p, 0.01)]
+        from pidtwin.scan.segment import DEFAULTS
+        g = local_geometry(p, cKDTree(p), DEFAULTS)
+        mid = np.abs(p[:, 0] - 0.5) < 0.3
+        self.assertAlmostEqual(float(np.median(g["radius"][mid])), 0.0445, delta=0.006)
+        self.assertGreater(float(np.median(np.abs(g["axis"][mid][:, 0]))), 0.95)
+
+    def test_centre_line_follows_a_bend(self):
+        rng = np.random.default_rng(0)
+        leg1 = np.c_[np.linspace(0, 1, 200), np.zeros(200), np.zeros(200)]
+        a = np.linspace(0, np.pi / 2, 60)
+        bend = np.c_[1 + 0.15 * np.sin(a), np.zeros(60), 0.15 - 0.15 * np.cos(a)]
+        leg2 = np.c_[np.full(200, 1.15), np.zeros(200), np.linspace(0.15, 1.15, 200)]
+        poly = centre_line(np.vstack([leg1, bend, leg2]) + rng.normal(0, 0.003, (460, 3)), 0.04)
+        self.assertAlmostEqual(np.linalg.norm(np.diff(poly, axis=0), axis=1).sum(), 2.24, delta=0.05)
+        ends = sorted([poly[0], poly[-1]], key=lambda p: p[0])
+        self.assertTrue(np.allclose(ends, [(0, 0, 0), (1.15, 0, 1.15)], atol=0.03), ends)
+
+
+@unittest.skipIf(np is None, "needs pip install -e '.[scan]'")
+class SegmentSyntheticScan(unittest.TestCase):
+    """End to end on the synthetic scan of the sample plant (about 30 s)."""
+
+    @classmethod
+    def setUpClass(cls):
+        plant = build_plant()
+        pts, nrm, rgb, lab = plant.m.arrays()
+        s = scan(pts, nrm, rgb, lab, [(x, y, STATION_HEIGHT) for x, y in STATIONS])
+        cls.graph, info = segment(s["xyz"])
+        g, rename = plant.graph()
+        cls.truth = {"map": {rename[x]: x for x, n in plant.nodes.items() if n.get("tag")}, "hidden": [],
+                     "extra": [rename[x] for x, n in plant.nodes.items() if n["category"] == "fitting"],
+                     "graph": json.loads(g.model_dump_json(exclude_none=True))}
+        names = np.array([rename.get(x, x) for x in plant.m.labels])
+        cls.ev = evaluate(cls.graph, info["labels"], names[s["labels"][info["index"]]], cls.truth)
+
+    def test_components_found_with_the_right_category(self):
+        s = self.ev["summary"]
+        self.assertGreaterEqual(s["category_ok"], s["components"] - 3, self.ev["rows"])
+        self.assertLessEqual(s["spurious"], 1, self.ev["spurious"])
+
+    def test_graph_follows_the_convention(self):
+        self.assertEqual([i for i in validate(self.graph) if i.level != "info"], [])
+
+    def test_matches_the_digitized_sheet(self):
+        from pidtwin.graph.build import build_graph
+        from pidtwin.match.matcher import evaluate as match_eval, match
+        sheet = json.loads((Path(__file__).parent / "data" / "synthetic.sonnet.digitized.json").read_text())
+        pid = build_graph(sheet)
+        tags = {t: n["tag"] for t, n in ((n["id"], n) for n in self.truth["graph"]["nodes"]) if n.get("tag")}
+        g = self.graph.model_copy(deep=True)
+        ident = {p: tags.get(self.truth_id(p)) for p in g.by_id()}
+        for n in g.nodes:  # the two stencilled vessel tags, as tag reading would give them
+            if ident.get(n.id) in ("T-101", "V-101") and n.category == "equipment":
+                n.tag = ident[n.id]
+        ev = match_eval(match(g, pid), self.ev["match_truth"])
+        # PT-101 and LG-101 both hang off V-101 by tubing: topology alone can swap them until
+        # classification tells a transmitter from a gauge
+        self.assertGreaterEqual(ev["precision"], 0.9, ev)
+        self.assertGreaterEqual(ev["recall"], 0.8, ev)
+
+    def truth_id(self, pid):
+        inv = {r["found"]: r["truth"] for r in self.ev["rows"] if r["found"]}
+        return inv.get(pid)
 
 
 if __name__ == "__main__":

@@ -26,10 +26,8 @@ import numpy as np
 from ..graph.schema import Edge, Graph, Node
 from . import geometry as geo
 from .cloud import voxel_downsample, write_las
+from .sizes import FLANGE_OD, PIPE_OD as OD
 
-# outside diameter and ASME B16.5 class 150 flange diameter (m) per nominal size
-OD = {'1/2"': 0.0213, '2"': 0.0603, '3"': 0.0889, '4"': 0.1143}
-FLANGE_OD = {'1/2"': 0.089, '2"': 0.152, '3"': 0.191, '4"': 0.229}
 FACE_TO_FACE = {"gate": {'2"': 0.178, '3"': 0.203, '4"': 0.229}, "check": {'3"': 0.241},
                 "globe": {'3"': 0.298}}
 

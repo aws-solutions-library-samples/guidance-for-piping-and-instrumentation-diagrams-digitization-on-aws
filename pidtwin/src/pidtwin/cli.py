@@ -5,6 +5,7 @@
   pidtwin validate plant.graph.json
   pidtwin dexpi plant.graph.json -o plant.dexpi.xml
   pidtwin dot plant.graph.json -o plant.dot                (Graphviz topology view)
+  pidtwin segment scan.laz -o scene.graph.json [--voxel 0.01]       (LAS/LAZ/PLY/E57 -> scene graph)
   pidtwin simulate plant.graph.json -o scene.graph.json [--seed 0]   (+ scene.truth.json)
   pidtwin match scene.graph.json plant.graph.json -o match.json [--fixes fixes.json] [--truth scene.truth.json]
   pidtwin review match.json scene.graph.json plant.graph.json -o review.html [--fixes fixes.json]
@@ -76,6 +77,25 @@ def cmd_dot(a):
     print(f"wrote {out} (render with: dot -Tsvg {out} -o {Path(out).with_suffix('.svg')})")
 
 
+def cmd_segment(a):
+    import time
+
+    import numpy as np
+
+    from .scan.cloud import read_cloud
+    from .scan.segment import segment
+    t = time.time()
+    cloud = read_cloud(a.input)
+    g, info = segment(cloud["xyz"], voxel=a.voxel)
+    g.save(a.output)
+    if a.points:
+        np.savez_compressed(a.points, index=info["index"], labels=info["labels"].astype(str))
+    counts = {c: sum(n.category == c for n in g.nodes) for c in ("equipment", "valve", "instrument", "fitting", "pipe")}
+    print(f"{a.input}: {len(cloud['xyz']):,} points -> {a.output} in {time.time() - t:.0f} s: "
+          + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    _print_issues(validate(g))
+
+
 def cmd_simulate(a):
     from .match.simulate import simulate
     scene, truth = simulate(Graph.load(a.input), seed=a.seed)
@@ -126,6 +146,11 @@ def main(argv=None):
     p.add_argument("input"); p.add_argument("-o", "--output"); p.set_defaults(fn=cmd_dexpi)
     p = sub.add_parser("dot", help="export a graph as Graphviz DOT")
     p.add_argument("input"); p.add_argument("-o", "--output"); p.set_defaults(fn=cmd_dot)
+    p = sub.add_parser("segment", help="point cloud -> scene graph")
+    p.add_argument("input"); p.add_argument("-o", "--output", required=True)
+    p.add_argument("--voxel", type=float, default=0.01, help="working resolution in metres")
+    p.add_argument("--points", help="also write the working points and their node ids (.npz)")
+    p.set_defaults(fn=cmd_segment)
     p = sub.add_parser("simulate", help="synthetic scan graph with ground truth, for testing match")
     p.add_argument("input"); p.add_argument("-o", "--output", required=True); p.add_argument("--seed", type=int, default=0)
     p.set_defaults(fn=cmd_simulate)

@@ -1,8 +1,9 @@
 """Match a scene graph (from the scan) to a P&ID graph.
 
-Both graphs are first reduced to component graphs: pipe segments, off-page connectors and open
-ends are folded into the edges between components (equipment, valves, instruments, fittings,
-tees), so a pipe the scan split in two, or a run that crosses sheets, does not change the topology.
+Both graphs are first reduced to component graphs: pipe segments, off-page connectors, open ends
+and instrument taps are folded into the edges between components (equipment, valves, instruments,
+fittings, tees), so a pipe the scan split in two, a run that crosses sheets, or an instrument the
+scan sees on a tap but the P&ID links to the next item, does not change the topology.
 
 Matching is seed-and-grow, which stays local and so scales with the number of edges:
 1. anchors  - tags read in the scan (OCR) that are unique on both sides, plus human fixes;
@@ -25,6 +26,7 @@ from ..common import norm
 from ..graph.schema import PHYSICAL
 
 TRANSPARENT = {"pipe", "offpage", "end"}
+TAP = "instrument tap"  # a scan's branch for instrument tubing; P&IDs link the instrument to the item instead
 SKIPPABLE = {"valve", "fitting", "instrument"}
 MAX_SKIP = 2      # P&ID inline items a single scene connection may step over
 MIN_SCORE = 1.0   # below this a candidate is not accepted
@@ -55,7 +57,7 @@ class CompGraph:
         self.g = g
         by_id = g.by_id()
         adj = g.adjacency(PHYSICAL)
-        self.nodes = {i: n for i, n in by_id.items() if n.category not in TRANSPARENT}
+        self.nodes = {i: n for i, n in by_id.items() if n.category not in TRANSPARENT and n.type != TAP}
         self.adj = defaultdict(dict)  # c -> {c2: [ {"chain": [ids], "sizes": set} ]}
         self.stubs = Counter()
         for c in self.nodes:
