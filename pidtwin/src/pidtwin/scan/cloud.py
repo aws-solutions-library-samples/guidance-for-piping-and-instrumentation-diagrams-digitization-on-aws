@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-SUFFIXES = (".las", ".laz", ".ply", ".e57")
+from . import SUFFIXES  # noqa: F401 (re-exported)
 
 
 def read_cloud(path):

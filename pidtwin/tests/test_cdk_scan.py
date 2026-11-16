@@ -80,6 +80,30 @@ class ScanStack(unittest.TestCase):
                           for r in rules.values())
         self.assertEqual(prefixes, ["drawings/", "scans/"])
 
+    def test_both_workflows_default_every_field_prepare_reads(self):
+        """A manual start or an upload carries no fileName. CDK drops null-valued Pass parameters, so
+        a null default vanishes and PrepareInput/PrepareScan fail on $.fileName (only SDMA runs, which
+        always pass one, used to get through)."""
+        machines = [v for v in self.on["Resources"].values() if v["Type"] == "AWS::StepFunctions::StateMachine"]
+        self.assertEqual(len(machines), 2)
+        for sm in machines:
+            body = sm["Properties"]["DefinitionString"]
+            text = "".join(p if isinstance(p, str) else "<ref>" for p in body["Fn::Join"][1]) \
+                if isinstance(body, dict) else body
+            states = json.loads(text.replace("<ref>", "x"))["States"]
+            defaults = states["DefaultConfig"]["Parameters"]
+            # payloadResponseOnly: the Lambda payload is the state's Parameters
+            payload = next(s["Parameters"] for s in states.values() if "fileName.$" in s.get("Parameters", {}))
+            needed = {k[:-2] for k, v in payload.items() if k.endswith(".$") and v.startswith("$.")} - {"bucket", "key"}
+            self.assertLessEqual(needed, set(defaults), f"no default for {needed - set(defaults)}")
+
+    def test_s3_bodies_are_objects_not_pre_encoded_strings(self):
+        """The putObject SDK integration serializes Body; a States.JsonToString body is encoded twice
+        (summary.json and _FAILED.json came out as a quoted JSON string)."""
+        for sm in (v for v in self.on["Resources"].values() if v["Type"] == "AWS::StepFunctions::StateMachine"):
+            body = json.dumps(sm["Properties"]["DefinitionString"])
+            self.assertNotIn("States.JsonToString", body)
+
     def test_a_shared_upload_prefix_is_rejected(self):
         with self.assertRaises(AssertionError) as cm:
             synth({"enabled": True, "uploadTrigger": {"enabled": True, "prefix": "drawings/"}})

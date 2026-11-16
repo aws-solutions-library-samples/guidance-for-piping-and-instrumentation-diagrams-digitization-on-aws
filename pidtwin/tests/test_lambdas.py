@@ -399,6 +399,14 @@ class PrepareScan(unittest.TestCase):
             self.run_it(key="scans/big.laz")
         self.assertIn("the limit is", str(cm.exception))
 
+    def test_imports_without_numpy(self):
+        """The PrepareScan bundle has pidtwin but not the scan extra; importing numpy would fail the Lambda."""
+        with mock.patch.dict(sys.modules, {"numpy": None, "scipy": None, "laspy": None}):
+            for m in [m for m in sys.modules if m.startswith("pidtwin.scan")]:
+                sys.modules.pop(m)
+            load("prepare_scan", {"INPUT_BUCKET": "in", "OUTPUT_BUCKET": "out",
+                                  "DEFAULT_CONFIG": json.dumps(SCAN_DEFAULTS), "ALLOWED_MODEL_IDS": "[]"})
+
     def test_no_plant_graph_anywhere_is_an_error_for_latest(self):
         del self.mod.s3.objects["out", "run-1/plant.graph.json"]
         with self.assertRaises(self.mod.InputError) as cm:

@@ -24,7 +24,7 @@ from urllib.parse import unquote_plus, urlparse
 
 from botocore.exceptions import ClientError
 
-from pidtwin.scan.cloud import SUFFIXES
+from pidtwin.scan import SUFFIXES  # not pidtwin.scan.cloud: this bundle has no numpy
 from pidtwin.solution import get_client
 
 log = logging.getLogger()

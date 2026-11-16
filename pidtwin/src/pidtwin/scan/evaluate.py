@@ -105,8 +105,14 @@ def main(argv=None):
             t = ident.get(n.id, (None,))[0]
             if t and tby[t].tag in read and n.category != "pipe":
                 n.tag = tby[t].tag
-        rep = match(g, Graph.load(a.pid))
-        print("match:", match_eval(rep, ev["match_truth"]), rep["summary"])
+        pid = Graph.load(a.pid)
+        # truth names P&ID items by tag; a merged plant graph prefixes ids with the sheet
+        # ("sheet/T-101"), so resolve each tag to the plant graph's own id
+        ids, by_tag = {n.id for n in pid.nodes}, {n.tag: n.id for n in pid.nodes if n.tag}
+        mt = ev["match_truth"]
+        mt = {**mt, "map": {s: t if t in ids else by_tag.get(t, t) for s, t in mt["map"].items()}}
+        rep = match(g, pid)
+        print("match:", match_eval(rep, mt), rep["summary"])
 
 
 if __name__ == "__main__":

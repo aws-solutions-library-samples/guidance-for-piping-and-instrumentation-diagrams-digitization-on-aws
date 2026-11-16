@@ -208,7 +208,9 @@ export class ScanConstruct extends Construct {
       payloadResponseOnly: true,
     });
     const defaults = new sfn.Pass(this, 'DefaultConfig', {
-      parameters: { config: {}, fileName: null },
+      // "" rather than null: CDK drops null-valued parameters, and PrepareInput/PrepareScan read
+      // $.fileName (an empty name means "name the file by its key")
+      parameters: { config: {}, fileName: '' },
       resultPath: '$.defaults',
     });
     const withConfig = new sfn.Pass(this, 'MergeInput', {
@@ -250,7 +252,8 @@ export class ScanConstruct extends Construct {
       parameters: {
         Bucket: props.outputBucket.bucketName,
         Key: sfn.JsonPath.format('{}/summary.json', sfn.JsonPath.stringAt('$$.Execution.Name')),
-        Body: sfn.JsonPath.jsonToString(sfn.JsonPath.objectAt('$.result')),
+        // an object, not a string: the SDK integration serializes Body itself
+        Body: sfn.JsonPath.objectAt('$.result'),
         ContentType: 'application/json',
       },
       iamResources: [props.outputBucket.arnForObjects('*')],
@@ -271,7 +274,8 @@ export class ScanConstruct extends Construct {
       parameters: {
         Bucket: props.outputBucket.bucketName,
         Key: sfn.JsonPath.format('{}/_FAILED.json', sfn.JsonPath.stringAt('$$.Execution.Name')),
-        Body: sfn.JsonPath.jsonToString(sfn.JsonPath.objectAt('$.failure')),
+        // an object, not a string: the SDK integration serializes Body itself
+        Body: sfn.JsonPath.objectAt('$.failure'),
         ContentType: 'application/json',
       },
       iamResources: [props.outputBucket.arnForObjects('*')],
