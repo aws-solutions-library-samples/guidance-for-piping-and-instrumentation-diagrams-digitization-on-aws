@@ -8,9 +8,21 @@ disagree so a reviewer can decide which side is wrong.
 It is optional and off by default: with `scan.enabled` false in `cdk/config.json`, none of it is
 deployed.
 
+There are two ways to build the scan side, picked by what the scan carries:
+
+- **Geometry** (any LAS, LAZ, PLY or E57 file): the whole cloud is segmented into pipes and
+  components, and a model names each component from renders of its points. This is the default,
+  and the one the synthetic demo runs.
+- **Photo-first** (an E57 file exported with its panoramas, `scan.photoFirst.enabled`): for one area
+  of the scan, a vision model finds the valves, instruments, pumps and vessels in the scanner's
+  photos and reads the tag plates, and the point cloud supplies the pipes that join them. On a real
+  site this found every pump the geometry path missed, and it is the only path that reads tags
+  reliably. See [Photo-first](#photo-first).
+
 ## Table of contents
 
 - [How it works](#how-it-works)
+- [Photo-first](#photo-first)
 - [Deploy](#deploy)
 - [Run](#run)
 - [Outputs](#outputs)
@@ -18,6 +30,7 @@ deployed.
 - [Accuracy](#accuracy)
 - [Limits](#limits)
 - [Run locally](#run-locally)
+- [Validation kit](#validation-kit)
 - [Cost](#cost)
 
 ## How it works
@@ -51,6 +64,47 @@ P&IDs ──digitize──▶ sheet graphs ──merge──▶ plant graph ─�
 Both sides follow one graph convention (`pidtwin/src/pidtwin/graph/schema.py`), which is what makes
 them comparable: a node per physical item, pipes cut at every inline item and at every tee.
 
+## Photo-first
+
+Mobile-mapping and many terrestrial scanners record panoramas with the points, and an E57 export
+can carry them with their poses. Where it does, the photos are far better at saying *what* an item
+is than the points are, and they are the only place a tag plate is legible: a 36 x 12 cm plate has
+too few points per letter at any normal scan density. Photo-first lets each source do what it is
+good at.
+
+```
+E57 (points + panoramas), one area ──fit──▶ pipe network ─────────────────────────────┐
+         │                                                                             ├─▶ scene graph ─match─▶ report
+         ├──views of the area ──box──▶ items in the photos ──place in 3D──▶ items ─────┤
+         └──survey panoramas ──read──▶ tag plates ──place in 3D, confirm──▶ tags ──────┘
+```
+
+1. **Pipes** (no model calls). `scan/primitives.py` fits the ground, planes and cylinders to the
+   area plus a 2 m margin, and `scan/graph.py` joins the cylinders into pipe runs with tees,
+   elbows and open ends.
+2. **Items.** Pinhole views are cut from every panorama that sees the area (about 600 for a
+   5 x 5 m pump pad on a mobile-mapping scan) and a vision model boxes the valves, gauges,
+   instruments, pumps and vessels in each. Each box is placed in 3D by casting rays through it
+   into the point cloud, sightings of one item from different panoramas are merged, and items
+   seen from too few of the panoramas that had a clear view of them are dropped (that removes
+   most misdetections).
+3. **Tags.** A sample of panoramas over the area is surveyed for tag plates. Each reading is
+   placed in 3D the same way and confirmed by a second panorama that faces the plate's readable
+   side. Tags attach to items by letter code (a `P-` tag goes to a pump, not the vessel beside it);
+   where two plates stand between two items, readable and unreadable plates are assigned one to
+   one, by least total distance. An equipment code painted on a cylinder the fit took for a pipe
+   (horizontal exchangers and drums look like big pipes) turns that cylinder into equipment.
+4. **Join.** A valve on a pipe's body splits it and sits inline; a valve at a pipe end replaces the
+   end; an instrument hangs off the nearest pipe by an impulse line; equipment takes every pipe end
+   inside its footprint as a nozzle. Items near no pipe are kept, marked unconnected.
+
+The scene graph then goes to the same matcher as the geometry path. Matching anchors on tags, so
+on a real site the tags are what make the match work: without them it found no pairs at all.
+
+Photo-first works one area per run, given as a box in the scan's own coordinates (find them in a
+point cloud viewer such as CloudCompare). An area is the size of a pump pad or a skid, not a
+whole site: boxing the photos is the main cost (see [Cost](#cost)).
+
 ## Deploy
 
 Set `scan.enabled` in `cdk/config.json` and deploy as usual:
@@ -83,6 +137,18 @@ per-run ones under `config`.
 | `maxScanPoints` | `20000000` | Largest scan accepted, in points. Segmentation needs about 350 bytes per point of the downsampled cloud, and an AgentCore session has 8 GB. |
 | `scanTimeoutMinutes` | `120` | Upper bound on one scan. |
 | `uploadTrigger` | `{"enabled": true, "prefix": "scans/"}` | Start a run when a point cloud is uploaded under this prefix. It must differ from `orchestration.uploadTrigger.prefix`, or one upload would start both workflows. |
+| `photoFirst.enabled` | `false` | Take the [photo-first](#photo-first) path for E57 files with panoramas. Other files, and E57 files without panoramas, still take the geometry path; the run's summary says so. |
+| `photoFirst.box` | `null` | The area, `[xmin, ymin, zmin, xmax, ymax, zmax]` in the scan's metres. Normally set per run; a photo-first run without one is rejected. |
+| `photoFirst.boxModelId` | `us.anthropic.claude-sonnet-5-5` | Vision model that boxes items in the photos, and answers which item a sign labels when distance leaves it open. |
+| `photoFirst.tagSurvey` | `true` | Read tag plates from the photos. Without tags, matching has nothing to anchor on. |
+| `photoFirst.surveyModelId` | `us.openai.gpt-6.1-sol` | Model that reads and re-reads tag plates. |
+| `photoFirst.surveyPanoramas` | `15` | Panoramas the tag survey reads, spread over the area (1 to 100). |
+| `photoFirst.photoCheck` | `true` | Ask `boxModelId` which item a sign labels when distance leaves it open. |
+
+The photo-first models must be in `digitization.allowedModelIds` too. With photo-first, the session
+downloads the whole E57 file (panoramas included), so `maxScanMb` must cover it - a site export
+with its panoramas runs to several GB - while `maxScanPoints` applies only to the points inside
+the area and its margin.
 
 ## Run
 
@@ -101,6 +167,18 @@ aws stepfunctions start-execution \
             "config": {"plantGraph": "my-digitization-run", "voxel": 0.008}}'
 ```
 
+For a photo-first run, name the area:
+
+```bash
+aws stepfunctions start-execution \
+  --state-machine-arn <ScanStateMachineArn from the stack outputs> \
+  --input '{"bucket": "<input bucket>", "key": "scans/site.e57",
+            "config": {"photoFirst": {"enabled": true, "box": [100, 50, 0, 105, 55, 5]}}}'
+```
+
+One file can serve several areas: start one execution per area. Each reads only its own area's
+points.
+
 One scan is one AgentCore session, unlike a drawing whose sheets each get their own: segmentation
 holds the whole cloud in memory, so splitting it would mean splitting the plant. The session reads
 the scan straight from the input bucket (the file is never copied), heartbeats while it works, and
@@ -114,12 +192,15 @@ Under `s3://<output bucket>/<execution name>/`:
 |---|---|
 | `input.json` | The resolved settings and the plant graph the run matched against. |
 | `scan/scene.graph.json` | The scene graph: components with positions in metres, pipes with nominal sizes, types, DEXPI classes and any tags read. |
-| `scan/scene.points.npz` | The working points (indices into the cloud) and the node id of each, for checking the segmentation. |
+| `scan/scene.points.npz` | The working points (indices into the cloud) and the node id of each, for checking the segmentation (geometry path). |
 | `scan/issues.json` | Graph rule violations in the scene graph. |
-| `scan/classify.json` | Per-component model answers, token usage and cost. |
+| `scan/classify.json` | Per-component model answers, token usage and cost (geometry path). |
+| `scan/photofirst.json` | Photo-first report: items found, how each was attached, items dropped as rarely seen, labelled shells, each tag's outcome and the cost per step. |
+| `scan/boxes.json` | Every view the items came from, with its boxes (photo-first). |
+| `scan/tags.json` | Tag readings placed in 3D, with their confirmation status (photo-first with `tagSurvey`). |
 | `scan/match.json` | The match report: matches, pipe correspondences and inconsistencies. |
 | `scan/review.html` | A page for reviewing the report and writing `fixes.json`. |
-| `summary.json` | Counts, tags read, timings and cost for the run. |
+| `summary.json` | The path taken (`geometry` or `photo-first`, with a note when photo-first was asked for but not possible), counts, tags read, timings and cost. |
 
 A run that fails writes `<execution name>/_FAILED.json` with the error, so a caller watching the
 output prefix does not wait for a timeout.
@@ -169,12 +250,43 @@ right) — at scan density the bodies look alike.
 **These are synthetic scans.** Expect a real scan to do worse: the geometry is cleaner than reality,
 the plant is small, and the rules were tuned on it.
 
+### On a real site
+
+Both paths were also run on a scan of an operating process plant: a registered mobile-mapping
+export of one process unit, about 100 million points at 4 mm spacing with about 500 panoramas.
+The site has no P&IDs, so each area's answer key was built with the [validation kit](#validation-kit),
+and the check pages were answered by a person with no piping background. The scan and the answer
+keys belong to the site's owner and are not part of this Guidance.
+
+| Area | What the answer key has | Geometry path | Photo-first |
+|---|---|---|---|
+| Pump skid | 5 pumps, 12 valves on their lines, 3 readable pump tags | 0 / 5 pumps (3 / 5, 0 / 12 valves, with an earlier variant that classified pipe ends from the photos) | 5 / 5 pumps, no duplicates; tags 3 / 3; 10 valves on the pump lines; 8 matched pairs: equipment 3 right, valves 2 right and 1 wrong |
+| Exchanger bay | 3 horizontal exchangers and a drum, each with a painted tag | fitted as pipe | 4 / 4 found from their painted tags (photo detection alone found 1 or 2) |
+| Pump pad (not used for tuning) | 2 pumps, 2 tags | - | 2 / 2 pumps, no duplicates; tags 1 / 2 (the other sign was read from one panorama only); 4 matched pairs, all right |
+
+What to take from it:
+
+- **Photos find the equipment.** Pumps sit behind valves and motors, where the point cloud sees a
+  tangle; in the photos they are obvious.
+- **Matching rests on tags.** On the pump pad, before two tag-attachment bugs were fixed (and so
+  with no tags attached), the matcher found no pairs at all.
+- **The first two areas were used to tune the rules,** so only the pump pad is an independent
+  result, and a small one. Each answer key covers what a non-specialist can check from photos; the
+  valve types in it are those two models agreed on, not an engineer's reading.
+- **Two signs side by side fooled the models.** Asked which pump a sign belonged to, no model tried
+  got it right: the camera angle made the sign look as if it stood in front of the other pump. The
+  one-to-one assignment of readable and unreadable plates got it right.
+- **Other box models.** On 120 views a person had labelled, GPT-6.2 Astra found about twice as many
+  of the valves the default model missed, at about four times the cost and with unmeasured
+  precision; Claude Fable 5.2 found fewer. Both need adding to `MODELS` and `allowedModelIds`
+  before use (Fable also needs a Bedrock data-retention setting other than the default).
+
 ## Limits
 
-- **Tag plates are usually unreadable.** Stencilled tags on large curved surfaces come through; a
-  36 x 12 cm plate at 40,000 points per square metre does not have enough points per letter stroke.
-  Matching then rests on topology alone, which halves recall. A denser scan (5 mm or finer), or
-  photographs registered to the cloud, would be the way to fix this.
+- **Tag plates are usually unreadable from the points.** Stencilled tags on large curved surfaces
+  come through; a 36 x 12 cm plate at 40,000 points per square metre does not have enough points
+  per letter stroke. Matching then rests on topology alone, which halves recall. With an E57 that
+  carries its panoramas, the [photo-first](#photo-first) path reads tags from the photos instead.
 - **Pipes thinner than 2" are treated as instrument tubing,** not pipe.
 - **One scan must fit in one session.** About 20 million points at the default 1 cm voxel. Split a
   larger plant by area and match each part against the same plant graph.
@@ -182,6 +294,19 @@ the plant is small, and the rules were tuned on it.
   long-radius bends and flanged valves are untested.
 - **Topology cannot always separate instruments.** Two transmitters on the same vessel can be
   swapped unless classification tells them apart.
+
+Photo-first adds its own:
+
+- **It needs the panoramas in the E57 file,** with their poses. LAS, LAZ and PLY carry no photos.
+- **One area per run.** The cost scales with the number of views of the area, not its points.
+- **A plate is legible only from the side it faces,** and a sign read from one panorama is not
+  attached (it is reported as single-view). Scans with few panoramas near a sign lose it.
+- **Model answers vary from run to run.** Boxes and readings are cached per run, but a new run can
+  find a slightly different set of valves.
+- **Horizontal exchangers look like pipes** to both the photos and the fit. Only a painted
+  equipment tag on the shell identifies them.
+- **Dense skids need a specialist** to check the result; the validation kit's questions are kept
+  to what anyone can answer, and a dense skid has few such questions.
 
 ## Run locally
 
@@ -203,10 +328,68 @@ python -m venv .venv && .venv/bin/pip install -e '.[scan,digitize]'
     --pid plant.graph.json
 ```
 
+Photo-first on an E57 file with panoramas, one area at a time (the box is in the scan's metres):
+
+```bash
+B="100 50 0 105 55 5"
+.venv/bin/pidtwin scan info site.e57                                   # stations, points, panoramas
+.venv/bin/pidtwin scan load site.e57 -o /tmp/area.npz --bbox 98 48 -2 107 57 7
+.venv/bin/pidtwin scan segment /tmp/area.npz -o /tmp/area.seg.json --voxel 0.03 --trials 20000
+.venv/bin/pidtwin scan graph /tmp/area.seg.json -o /tmp/area.scene.graph.json
+.venv/bin/python -m pidtwin.scan.survey site.e57 -o /tmp/survey --panoramas 15 --box 99 49 -50 106 56 50
+.venv/bin/pidtwin scan tags site.e57 --cloud /tmp/area.npz -o /tmp/tags --survey /tmp/survey/tags.json
+.venv/bin/pidtwin scan photofirst /tmp/area.scene.graph.json --e57 site.e57 --cloud /tmp/area.npz --box $B \
+    --tags /tmp/tags/placed.json --survey /tmp/survey/tags.json -o /tmp/area.graph.json
+.venv/bin/pidtwin match /tmp/area.graph.json plant.graph.json -o /tmp/match.json
+```
+
+Boxes are cached in the run's work folder, so a second `scan photofirst` on the same area costs
+nothing. `pidtwin scan load ... -o area.e57` writes a cropped E57 for viewing the area in a point
+cloud viewer.
+
 Real scan + P&ID pairs are scarce. IRIS / IRIS-v2 (EDF and Centre Borelli) is the only public one we
 know of, and it is CC BY-NC-ND 4.0: non-commercial use only, and nothing adapted from it may be
 shared. `python -m pidtwin.datasets.iris --accept-license` downloads it for users whose use is
 allowed.
+
+## Validation kit
+
+Most plants that have a scan have no P&IDs you can share, so there is nothing to score against.
+`pidtwin.scan.truth` builds an answer key for one pump area from the scan's photos, without using
+any of the segmentation (the answer key must not come from the system under test). It works at
+two levels so that someone with no piping background can stand behind it:
+
+- **What a person checks.** A self-contained page (`check.html`, photos embedded) asks only what
+  anyone can answer from the photos: is this a pump, which pump does this sign belong to, do these
+  two pipes join, how many handwheels are on this pipe.
+- **What two models agree on.** Claude Opus and Claude Sonnet each trace every pump's suction and
+  discharge line from the same photos. Only items both traced alike are kept; the disputed ones
+  are recorded beside the line.
+
+```bash
+# the area's points, and the tags read in it (see Run locally)
+.venv/bin/python -m pidtwin.scan.truth draft site.e57 --cloud /tmp/area.npz --box $B \
+    --tags /tmp/tags/placed.json -o /tmp/truth --title "PUMP PAD"
+# open /tmp/truth/check.html in a browser, answer, and download answers.json
+.venv/bin/python -m pidtwin.scan.truth build /tmp/truth/skid.consensus.json --answers answers.json \
+    -o /tmp/truth/skid --title "PUMP PAD"
+# score a scene graph against it (2D box: x0 y0 x1 y1)
+.venv/bin/pidtwin match /tmp/area.graph.json /tmp/truth/skid.graph.json -o /tmp/truth.match.json
+.venv/bin/pidtwin scan score /tmp/area.graph.json /tmp/truth/skid.graph.json /tmp/truth.match.json \
+    --box 100 50 105 55
+```
+
+On a pump pad with two pumps, `draft` found both, put the readable sign on the right one and cost
+$0.42. Where the lines are insulated, the two models may agree on no valves at all; the check page
+then carries the person's handwheel counts only.
+
+`build` writes the answer key as a plant graph (`skid.graph.json`), a drawn P&ID sheet with a
+legend (`skid.png`) and a plain list of the equipment, valves and connections (`skid.truth.json`).
+The score reports pumps found (and duplicates), tags on the right pump, valves on each pump's lines
+against the key, and how many matched pairs were right.
+
+The kit traces pump lines, so it suits pump pads and skids. A dense treatment skid, where lines
+cannot be followed in photos, needs a piping specialist instead.
 
 ## Cost
 
@@ -214,3 +397,15 @@ Segmentation is CPU only: about 20 seconds and $0.01 of AgentCore session time f
 scan. Classification is one short model call per component; on the sample plant, 15 components cost
 $0.07 with Claude Sonnet 5.5 or $0.12 with Claude Opus 5.5. A plant with 500 components would be
 roughly $2 to $4 per scan. Matching is free.
+
+Photo-first, for one 5 x 5 m pump pad on a mobile-mapping scan:
+
+| Step | Model | Cost |
+|---|---|---|
+| Boxing about 600 views of the area | Claude Sonnet 5.5 | about $4 |
+| Tag survey of 15 panoramas | GPT-6.1 Sol | about $1.20 |
+| Confirming the tags, and the sign check | as above | a few cents |
+| Pipe fit of 13 million points | - | about 2 minutes on a laptop; session time is cents |
+
+Downloading a site export of several GB to the session adds a few minutes per run. The
+validation kit costs about $0.50 to $2 per area in model calls, depending on how many pumps it traces.

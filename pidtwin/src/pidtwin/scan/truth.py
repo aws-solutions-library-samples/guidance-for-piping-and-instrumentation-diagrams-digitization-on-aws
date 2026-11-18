@@ -1,17 +1,21 @@
-"""Draft a ground-truth plant graph for an area of a scanned site, from its photos, for human review.
+"""Validation kit: a ground-truth plant graph for one pump area of a scanned site, for scoring the
+scan pipeline where no P&IDs exist.
 
-A site without P&IDs has nothing to score the scan pipeline against, so this drafts one. It
-deliberately uses none of the segmentation (the answer key must not come from the system under
-test) and by default a different model from the one classify uses, so the two do not share
-mistakes. Stages:
+It deliberately uses none of the segmentation (the answer key must not come from the system under
+test), and it is built at two levels so a person with no piping background can stand behind it:
 
-1. inventory   - every process item visible in panoramas spread over the area (equipment, valves,
-                 instruments, inline fittings), each placed in 3D by its pixel, as tags are, and
-                 merged across panoramas by place and kind. Items seen from one panorama only are
-                 kept but marked for the reviewer.
-2. connections - (next) the lines between inventory items, traced in views with every item labelled.
+- what a person checks: the questions on check.html are answerable from photos - is this a pump,
+  which pump a sign belongs to, do these pipes join, how many handwheels are on this pipe;
+- what two models agree on: valve types and fittings come from two models tracing the same photos
+  (Claude Opus and Claude Sonnet); only items both traced alike are kept, the rest are recorded.
 
-Nothing here is ground truth until a person has checked it; the review sheet is built for that.
+  python -m pidtwin.scan.truth draft scan.e57 --cloud area.npz --box X0 Y0 Z0 X1 Y1 Z1 -o truth/
+      pumps found in the photos -> each pump's lines traced by both models -> truth/check.html
+  (open check.html, answer, download answers.json)
+  python -m pidtwin.scan.truth build truth/skid.consensus.json --answers answers.json -o truth/skid
+      -> skid.graph.json (score against it with 'pidtwin scan score'), skid.png (the drawn sheet)
+
+Nothing here is ground truth until a person has answered the check page.
 """
 import concurrent.futures as cf
 import json
@@ -500,17 +504,69 @@ def review_page(spec, out_html, sheet, photos, model="the model"):
     return out_html
 
 
+def find_pumps(e57, box, tree, out_dir, n=8, model=TRUTH_MODEL):
+    """Pumps in the area (find_equipment, pumps only), seen from two panoramas or more."""
+    items, sightings, model_id, usage = find_equipment(e57, box, tree, out_dir, n=n, model=model)
+    pumps = [{"id": f"pump{k + 1}", "position": it["position"], "type": it["type"], "panoramas": it["panoramas"]}
+             for k, it in enumerate(i for i in items if _kindword(i["type"]) == "pump")]
+    return pumps, items, model_id, usage
+
+
+def draft(e57, cloud, box, out_dir, tags=None, area="", panoramas_n=8, log=print):
+    """The machine half of the kit: pumps, both models' traces, the consensus spec and the check page.
+    Returns the spec and the model cost in USD."""
+    import glob
+    from scipy.spatial import cKDTree
+    from ..digitize.pipeline import cost
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    tree = cKDTree(cloud.xyz[::4])
+    pumps, items, mid, usage = find_pumps(e57, box, tree, out, n=panoramas_n)
+    usd = cost(mid, usage) or 0.0
+    (out / "equipment.json").write_text(json.dumps({"pumps": pumps, "equipment": items}, indent=1))
+    log(f"{len(pumps)} pumps of {len(items)} equipment items")
+    if not pumps:
+        raise ValueError("no pump seen from two panoramas in the box; the kit traces pump lines, so pick a pump area")
+    a, mid_a, ua = trace_pumps(pumps, e57, tree, out, model="Opus")
+    b, mid_b, ub = trace_pumps(pumps, e57, tree, out, model="Sonnet", views={c["pump"]: c["views"] for c in a})
+    usd += (cost(mid_a, ua) or 0.0) + (cost(mid_b, ub) or 0.0)
+    (out / "chains.opus.json").write_text(json.dumps(a, indent=1))
+    (out / "chains.sonnet.json").write_text(json.dumps(b, indent=1))
+    spec = consensus_spec(sorted(a, key=lambda c: c["pump"]), sorted(b, key=lambda c: c["pump"]), area, tags)
+    (out / "skid.consensus.json").write_text(json.dumps(spec, indent=1))
+    photos = {p["id"]: sorted(glob.glob(str(out / f"chain_{p['id']}_*.jpg"))) for p in spec["pumps"]}
+    simple_page(spec, out / "check.html", photos)
+    log(f"wrote {out / 'check.html'}: {len(spec['pumps'])} pumps; model cost ${usd:.2f}")
+    return spec, usd
+
+
 def main(argv=None):
-    """  python -m pidtwin.scan.truth build skid.consensus.json --answers answers.json -o skid
+    """  python -m pidtwin.scan.truth draft scan.e57 --cloud area.npz --box X0 Y0 Z0 X1 Y1 Z1 -o truth/
+           (pumps in the photos -> both models trace their lines -> truth/check.html for a person)
+  python -m pidtwin.scan.truth build truth/skid.consensus.json --answers answers.json -o truth/skid
            (consensus spec + the person's answers -> graph, sheet, answer key)"""
     import argparse
     from ..graph.draw import draw
     from ..graph.validate import summary, validate
-    ap = argparse.ArgumentParser(description=main.__doc__)
-    ap.add_argument("cmd", choices=["build"]); ap.add_argument("spec"); ap.add_argument("-o", "--output", required=True)
+    ap = argparse.ArgumentParser(description=main.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["draft", "build"])
+    ap.add_argument("spec", help="build: the consensus spec; draft: the E57 file")
+    ap.add_argument("-o", "--output", required=True)
     ap.add_argument("--title", default="PUMP SKID")
     ap.add_argument("--answers", help="answers.json from the check page, folded into a consensus spec")
+    ap.add_argument("--cloud", help="draft: the area's points (pidtwin scan load ... -o area.npz)")
+    ap.add_argument("--box", type=float, nargs=6, metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1"))
+    ap.add_argument("--tags", help="draft: placed.json from 'pidtwin scan tags', to name the pumps")
+    ap.add_argument("--panoramas", type=int, default=8, help="draft: panoramas to look for pumps from")
     a = ap.parse_args(argv)
+    if a.cmd == "draft":
+        from .cloud import Cloud
+        if not (a.cloud and a.box):
+            ap.error("draft needs --cloud and --box")
+        tags = json.loads(Path(a.tags).read_text())["tags"] if a.tags else None
+        draft(a.spec, Cloud.load(a.cloud), (a.box[:3], a.box[3:]), a.output, tags=tags, area=a.title.lower(),
+              panoramas_n=a.panoramas)
+        return
     spec = json.loads(Path(a.spec).read_text())
     if a.answers:
         spec = apply_answers(spec, json.loads(Path(a.answers).read_text()))
@@ -525,7 +581,6 @@ def main(argv=None):
     print(f"wrote {out}.graph.json, {out}.png, {out}.truth.json: {len(key['equipment'])} equipment, "
           f"{len(key['valves'])} valves, {len(key['instruments'])} instruments, {len(key['connections'])} connections")
     print(f"  issues: {summary(validate(g)) or 'none'}" + ("" if spec.get("reviewed") else "  (spec not reviewed yet)"))
-
 
 
 # ---------- two levels: what a person checks, what two models agree on ----------
@@ -748,8 +803,6 @@ def apply_answers(spec, answers):
     return spec
 
 
-if __name__ == "__main__":
-    main()
 
 
 # ---------- an equipment-and-connections area (e.g. a packaged treatment skid) ----------
@@ -1046,3 +1099,7 @@ def sign_photos(e57, sign_position, pumps, tree, out_dir, name, k=3, read_from=(
         im.save(path, quality=92)
         out.append(str(path))
     return out
+
+
+if __name__ == "__main__":
+    main()

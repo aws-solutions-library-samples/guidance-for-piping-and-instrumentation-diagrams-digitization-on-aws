@@ -160,6 +160,50 @@ class TestAnswers(unittest.TestCase):
         self.assertEqual(levels, ["models+human", "models, person counted fewer", "models, person counted fewer"])
 
 
+class TestDraft(unittest.TestCase):
+    """The draft command's wiring, with the model calls stubbed: pumps -> two traces -> check page."""
+
+    def test_both_traces_see_the_same_photos_and_the_page_is_written(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from pidtwin.scan import truth
+        from pidtwin.scan.cloud import Cloud
+        gate = {"kind": "valve", "type": "gate valve", "tag": None}
+        answer = {"suction": {"items": [gate], "size": "4\"", "goes_to": "header"},
+                  "discharge": {"items": [], "size": "3\"", "goes_to": "rack"}}
+        calls = []
+
+        def trace(pumps, e57, tree, out, model, views=None, **kw):
+            calls.append((model, views))
+            return ([{"pump": p["id"], "casing": p["position"], "motor": None, "views": [7, 9], "answer": answer,
+                      "model": model} for p in pumps], model, {})
+
+        pumps = [{"id": "pump1", "position": [1.0, 2.0, 0.5], "type": "pump", "panoramas": [7, 9]}]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(truth, "find_pumps", return_value=(pumps, pumps, "m", {})), \
+                mock.patch.object(truth, "trace_pumps", side_effect=trace), \
+                mock.patch("pidtwin.digitize.pipeline.cost", return_value=0.1):
+            spec, usd = truth.draft("site.e57", Cloud(np.zeros((8, 3), np.float32)), ([0, 0, 0], [3, 3, 2]), d,
+                                    log=lambda *_: None)
+            self.assertTrue((Path(d) / "check.html").exists())
+            self.assertTrue((Path(d) / "skid.consensus.json").exists())
+        self.assertEqual([m for m, _ in calls], ["Opus", "Sonnet"])
+        self.assertEqual(calls[1][1], {"pump1": [7, 9]})            # the second model sees the first's photos
+        self.assertEqual([i["type"] for i in spec["pumps"][0]["suction"]["items"]], ["gate"])   # agreed base type
+        self.assertAlmostEqual(usd, 0.3)
+
+    def test_no_pumps_is_an_error(self):
+        import tempfile
+        from unittest import mock
+        from pidtwin.scan import truth
+        from pidtwin.scan.cloud import Cloud
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(truth, "find_pumps", return_value=([], [], "m", {})), \
+                mock.patch("pidtwin.digitize.pipeline.cost", return_value=0.0), self.assertRaises(ValueError):
+            truth.draft("site.e57", Cloud(np.zeros((8, 3), np.float32)), ([0, 0, 0], [3, 3, 2]), d, log=lambda *_: None)
+
+
 class TestDraw(unittest.TestCase):
     def test_answer_key_connects_items_through_tees_and_names_ends(self):
         N = lambda i, c, p, **k: Node(id=i, category=c, attrs={"site_position": p}, **k)

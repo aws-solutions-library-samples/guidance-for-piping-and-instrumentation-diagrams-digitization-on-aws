@@ -44,7 +44,9 @@ a plant graph through off-page connectors and shared equipment tags.
 A plant's P&IDs record what was designed; a laser scan records what was built. With
 `scan.enabled` in `cdk/config.json`, the Guidance also segments a point cloud into a graph of the
 same kind, matches it against the plant graph, and reports where the drawing and the plant disagree
-(see [Matching a 3D scan](docs/SCAN_MATCHING.md)). It is off by default.
+(see [Matching a 3D scan](docs/SCAN_MATCHING.md)). It is off by default. For E57 scans exported
+with their panoramas, a photo-first path finds the items and reads the tags in the scanner's
+photos, which on a real site found every pump the point cloud alone missed.
 
 This replaces version 1 of this Guidance, which combined three separate components: a trained
 symbol detector on a SageMaker endpoint, Bedrock Data Automation for OCR, and OpenCV line
