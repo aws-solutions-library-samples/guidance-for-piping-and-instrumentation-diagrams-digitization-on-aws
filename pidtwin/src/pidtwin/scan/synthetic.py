@@ -25,7 +25,7 @@ import numpy as np
 
 from ..graph.schema import Edge, Graph, Node
 from . import geometry as geo
-from .cloud import voxel_downsample, write_las
+from .cloud import voxel_indices, write_las
 from .sizes import FLANGE_OD, PIPE_OD as OD
 
 FACE_TO_FACE = {"gate": {'2"': 0.178, '3"': 0.203, '4"': 0.229}, "check": {'3"': 0.241},
@@ -514,7 +514,7 @@ def main(argv=None):
     stations = [(x, y, STATION_HEIGHT) for x, y in STATIONS]
     s = scan(pts, nrm, rgb, lab, stations, seed=a.seed)
     if a.voxel:
-        keep = voxel_downsample(s["xyz"], a.voxel)
+        keep = voxel_indices(s["xyz"], a.voxel)
         s = {k: v[keep] for k, v in s.items()}
     out = Path(a.output)
     out.parent.mkdir(parents=True, exist_ok=True)

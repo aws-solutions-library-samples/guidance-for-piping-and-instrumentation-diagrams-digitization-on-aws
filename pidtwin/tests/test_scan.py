@@ -14,7 +14,7 @@ if np is not None:
     from pidtwin.graph.schema import Graph
     from pidtwin.graph.validate import validate
     from pidtwin.scan import geometry as geo
-    from pidtwin.scan.cloud import read_cloud, voxel_downsample, write_las
+    from pidtwin.scan.cloud import read_cloud, voxel_indices, write_las
     from pidtwin.scan.render import render
     from pidtwin.scan.classify import classify, parse_json, render_views
     from pidtwin.scan.evaluate import evaluate
@@ -102,7 +102,7 @@ class Cloud(unittest.TestCase):
 
     def test_voxel_downsample_keeps_one_point_per_voxel(self):
         xyz = np.array([[0.001, 0, 0], [0.002, 0, 0], [0.5, 0, 0]])
-        self.assertEqual(voxel_downsample(xyz, 0.01).tolist(), [0, 2])
+        self.assertEqual(voxel_indices(xyz, 0.01).tolist(), [0, 2])
 
     def test_render_draws_the_nearest_point(self):
         xyz = np.array([[0, 0, 0], [0, -1, 0], [1, 0, 1]], float)
@@ -165,7 +165,7 @@ class SegmentParts(unittest.TestCase):
         p, _ = geo.cylinder(rng, 60_000, (0, 0, 0), (1, 0, 0), 0.0445)
         p = p[p[:, 1] < 0.02]  # one side, as a scanner sees it
         p += rng.normal(0, 0.0015, p.shape)
-        p = p[voxel_downsample(p, 0.01)]
+        p = p[voxel_indices(p, 0.01)]
         from pidtwin.scan.segment import DEFAULTS
         g = local_geometry(p, cKDTree(p), DEFAULTS)
         mid = np.abs(p[:, 0] - 0.5) < 0.3

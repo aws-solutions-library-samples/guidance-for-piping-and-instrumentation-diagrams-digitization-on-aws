@@ -27,7 +27,7 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, mini
 from scipy.spatial import cKDTree
 
 from ..graph.schema import Edge, Graph, Node
-from .cloud import voxel_downsample
+from .cloud import voxel_indices as voxel_downsample
 from .sizes import PIPE_OD, nominal_size
 
 DEFAULTS = {
