@@ -104,6 +104,28 @@ class Callbacks(unittest.TestCase):
             ps.assert_not_called()
         self.assertIn("Split the scan by area", mod.sfn.send_task_failure.call_args.kwargs["cause"])
 
+    def test_photo_first_on_e57_checks_its_area_not_the_whole_file(self):
+        """A whole-site export holds far more points than one area; the job checks the area."""
+        mod = load()
+        mod.point_count = mock.Mock(return_value=100_000_000)
+        pf = {"enabled": True, "box": [0, 0, 0, 5, 5, 3], "boxModelId": "us.anthropic.claude-sonnet-5-5",
+              "surveyModelId": "us.anthropic.claude-sonnet-5-5"}
+        payload = {**PAYLOAD, "scanKey": "scans/site.e57", "config": {**PAYLOAD["config"], "photoFirst": pf}}
+        with mock.patch.object(mod, "process_scan", return_value={}) as ps:
+            mod._background(payload, mod.app.add_async_task("t"))
+        self.assertEqual(ps.call_args.kwargs["photo_first"], pf)
+        self.assertEqual(ps.call_args.kwargs["max_points"], 1_000_000)
+        mod.sfn.send_task_failure.assert_not_called()
+
+    def test_photo_first_models_must_be_allowed(self):
+        mod = load()
+        pf = {"enabled": True, "box": [0, 0, 0, 5, 5, 3], "boxModelId": "us.example.unlisted"}
+        payload = {**PAYLOAD, "scanKey": "scans/site.e57", "config": {**PAYLOAD["config"], "photoFirst": pf}}
+        with mock.patch.object(mod, "process_scan") as ps:
+            mod._background(payload, mod.app.add_async_task("t"))
+            ps.assert_not_called()
+        self.assertIn("photoFirst.boxModelId", mod.sfn.send_task_failure.call_args.kwargs["cause"])
+
     def test_oversized_file_is_refused(self):
         mod = load({"MAX_SCAN_MB": "10"})
         with mock.patch.object(mod, "process_scan") as ps:

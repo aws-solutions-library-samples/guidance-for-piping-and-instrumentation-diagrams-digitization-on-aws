@@ -52,11 +52,23 @@ def render(e57, views, out_dir):
     return views
 
 
+def model_name(model):
+    """The MODELS entry for a model id, a full name, or part of a name ("sonnet")."""
+    from ..digitize.pipeline import MODELS
+    for n, mid in MODELS.items():
+        if model in (n, mid):
+            return n
+    found = [n for n in MODELS if model.lower() in n.lower()]
+    if not found:
+        raise ValueError(f"unknown model {model!r}; one of {sorted(MODELS)}")
+    return found[0]
+
+
 def draft(views, out_dir, model=DRAFT_MODEL, workers=6):
     """Draft boxes for each view with a vision model; the person corrects them on the page."""
     from PIL import Image
     from ..digitize.pipeline import MODELS, call_json
-    name = next(n for n in MODELS if model.lower() in n.lower())
+    name = model_name(model)
     out_dir = Path(out_dir)
 
     def one(v):

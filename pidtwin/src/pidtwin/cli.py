@@ -149,7 +149,7 @@ def cmd_review(a):
 
 
 def cmd_scan_info(a):
-    from .scan import panoramas, stations
+    from .scan.e57 import panoramas, stations
     for f in a.inputs:
         imgs = panoramas(f)
         for s in stations(f):
@@ -160,7 +160,8 @@ def cmd_scan_info(a):
 
 
 def cmd_scan_load(a):
-    from .scan import Cloud, load_e57, panoramas
+    from .scan.cloud import Cloud
+    from .scan.e57 import load_e57, panoramas
     clouds = []
     for f in a.inputs:
         c = load_e57(f, voxel=a.voxel, step=a.step, min_range=a.min_range, max_range=a.max_range,
@@ -180,12 +181,12 @@ def cmd_scan_load(a):
 
 
 def cmd_scan_segment(a):
-    from .scan import Cloud
+    from .scan.cloud import Cloud
     from .scan.primitives import segment
     import numpy as np
     cloud = Cloud.load(a.input)
     if a.voxel:
-        from .scan import voxel_downsample
+        from .scan.cloud import voxel_downsample
         cloud = voxel_downsample(cloud, a.voxel)
     seg = segment(cloud, cylinder_kw={"trials": a.trials})
     out = Path(a.output)
@@ -206,7 +207,7 @@ def cmd_scan_segment(a):
 
 def cmd_scan_graph(a):
     import numpy as np
-    from .scan import Cloud
+    from .scan.cloud import Cloud
     from .scan.graph import build_scene
     from .scan.primitives import Primitive, Segmentation
     rep = json.loads(Path(a.input).read_text())
@@ -232,7 +233,7 @@ def cmd_scan_graph(a):
 def cmd_scan_tags(a):
     from scipy.spatial import cKDTree
     from .digitize.pipeline import DEFAULT_MODEL, MODELS, cost
-    from .scan import Cloud
+    from .scan.cloud import Cloud
     from .scan.e57 import panoramas
     from .scan.survey import survey
     from .scan.tags import place, verify
@@ -272,7 +273,7 @@ def cmd_scan_attach_tags(a):
 
 
 def cmd_scan_photofirst(a):
-    from .scan import Cloud
+    from .scan.cloud import Cloud
     from .scan.photofirst import run_area
     out = Path(a.output)
     work = Path(a.work or f"{_stem(out)}.work")

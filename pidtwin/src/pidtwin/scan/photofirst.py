@@ -291,7 +291,7 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
     from pathlib import Path
     from scipy.spatial import cKDTree
     from ..digitize.pipeline import MODELS, cost
-    from .boxes import draft, render
+    from .boxes import draft, model_name, render
     from .e57 import panoramas
     from .tags import assign_signs, attach, place_unreadable, resolve_by_photo, tags_to_shells
     out = Path(out_dir)
@@ -300,7 +300,7 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
     by = {i["index"]: i for i in images}
     tree = cKDTree(cloud.xyz[::2])
     report = {"box": [list(map(float, b)) for b in box], "costs": {}}
-    cache = out / f"boxes.{model.lower().replace(' ', '-')}.json"
+    cache = out / f"boxes.{model_name(model).lower().replace(' ', '-')}.json"
     if cache.exists():
         views = json.loads(cache.read_text())
         log(f"{len(views)} views, boxes from {cache.name} (cached)")
@@ -309,7 +309,7 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
         views, mid, usage = draft(views, out, model=model)
         report["costs"]["boxes"] = cost(mid, usage)
         cache.write_text(json.dumps(views))
-        log(f"{len(views)} views boxed ({model})")
+        log(f"{len(views)} views boxed ({model_name(model)})")
     dets = []
     for v in views:
         dets += place([dict(b) for b in v["boxes"] if b.get("score", 1) >= threshold], v, by[v["panorama"]], tree, 1024)
@@ -325,9 +325,9 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
     if survey:
         assign_signs(g, tags, res, place_unreadable(survey, images, tree))
     if photo_check:
-        u = resolve_by_photo(g, tags, res, images, tree, e57, MODELS[next(n for n in MODELS if model.lower() in n.lower())],
-                             out / "pano", out / "which", log=lambda *a: None)
-        report["costs"]["tag_photo_check"] = cost(MODELS[next(n for n in MODELS if model.lower() in n.lower())], u)
+        mid = MODELS[model_name(model)]
+        u = resolve_by_photo(g, tags, res, images, tree, e57, mid, out / "pano", out / "which", log=lambda *a: None)
+        report["costs"]["tag_photo_check"] = cost(mid, u)
     lo, hi = np.asarray(box[0], float), np.asarray(box[1], float)
     report["tags"] = [{"tag": r["tag"], "result": r["result"]} for t, r in zip(tags, res)
                       if t.get("status") == "confirmed" and np.all(np.asarray(t["position"][:2]) >= lo[:2] - 0.5)

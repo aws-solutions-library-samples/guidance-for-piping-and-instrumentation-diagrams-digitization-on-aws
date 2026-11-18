@@ -321,6 +321,72 @@ class Job(unittest.TestCase):
         ids = {n.id for n in Graph.load(out / "scene.graph.json").nodes}
         self.assertTrue(set(info["labels"]) - {""} <= ids)
 
+    def test_photo_first_on_a_file_without_photos_runs_the_geometry_path(self):
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan.job import process_scan
+        out = Path(self.dir.name) / "out"
+        summary = process_scan(self._cloud(plant=False), LocalSink(f"{out}/"), classify=False,
+                               photo_first={"enabled": True, "box": [0, 0, 0, 3, 1, 2]}, logger=lambda *_: None)
+        self.assertEqual(summary["path"], "geometry")
+        self.assertIn("needs an E57 file", summary["note"])
+        self.assertIn("scene.graph.json", {p.name for p in out.iterdir()})
+
+    def test_too_many_points_is_refused_before_reading(self):
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan.job import process_scan
+        with self.assertRaises(ValueError) as cm:
+            process_scan(self._cloud(plant=False), LocalSink(f"{self.dir.name}/out/"), classify=False,
+                         max_points=1000, logger=lambda *_: None)
+        self.assertIn("this session can segment about 1,000", str(cm.exception))
+
+    def test_photo_first_fits_the_area_and_hands_it_to_the_photo_step(self):
+        """The photo step itself (boxes, tags) needs real panoramas and Bedrock; here it is stubbed."""
+        try:
+            import pye57  # noqa: F401
+        except ImportError:
+            self.skipTest("writing a test E57 needs pye57")
+        from unittest import mock
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan import job
+        from pidtwin.scan.cloud import Cloud
+        from pidtwin.scan.e57 import write_e57
+        m = geo.Model(0, 40_000)
+        m.add("p1", (150, 150, 150), geo.cylinder, (0, 0, 1), (4, 0, 1), 0.0445)
+        m.add("far", (150, 150, 150), geo.cylinder, (0, 30, 1), (4, 30, 1), 0.0445)    # outside the box
+        pts = m.arrays()[0]
+        e57 = write_e57(Path(self.dir.name) / "site.e57", Cloud(pts.astype(np.float32)))
+        seen = {}
+
+        def area(scene, e57, cloud, box, out_dir, **kw):
+            seen.update(points=len(cloud), box=box, kw=kw, pipes=sum(n.category == "pipe" for n in scene.nodes))
+            Path(out_dir).mkdir(parents=True)
+            (Path(out_dir) / "boxes.claude-sonnet-5.5.json").write_text("[]")
+            return scene, {"costs": {"boxes": 0.25}, "items": 0}
+
+        out = Path(self.dir.name) / "out"
+        pf = {**job.PHOTO_FIRST, "enabled": True, "box": [0, -1, 0, 4, 1, 2], "tagSurvey": False}
+        with mock.patch("pidtwin.scan.e57.panoramas", return_value=[{"index": 0}]), \
+                mock.patch("pidtwin.scan.photofirst.run_area", side_effect=area):
+            summary = job.process_scan(e57, LocalSink(f"{out}/"), photo_first=pf, logger=lambda *_: None)
+        self.assertEqual((summary["path"], summary["usd"], summary["box"]), ("photo-first", 0.25, pf["box"]))
+        self.assertEqual(summary["points"], seen["points"])
+        self.assertLess(seen["points"], len(pts))                  # the far pipe was not read
+        self.assertGreaterEqual(seen["pipes"], 1)
+        self.assertEqual(seen["kw"]["model"], "us.anthropic.claude-sonnet-5-5")
+        self.assertFalse(seen["kw"]["photo_check"])                # no tags, nothing to check
+        self.assertLessEqual({"scene.graph.json", "photofirst.json", "boxes.json"}, {p.name for p in out.iterdir()})
+
+    def test_photo_first_box_must_be_a_real_box(self):
+        from unittest import mock
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan import job
+        pf = {"enabled": True, "box": [4, -1, 0, 0, 1, 2]}
+        with mock.patch("pidtwin.scan.e57.panoramas", return_value=[{"index": 0}]), \
+                self.assertRaises(ValueError) as cm:
+            job.process_scan(Path(self.dir.name) / "site.e57", LocalSink(f"{self.dir.name}/out/"), photo_first=pf,
+                             logger=lambda *_: None)
+        self.assertIn("is empty", str(cm.exception))
+
     def test_with_a_plant_graph_it_matches_and_writes_the_review_page(self):
         from pidtwin.graph.build import build_graph
         sheet = json.loads((Path(__file__).parent / "data" / "synthetic.sonnet.digitized.json").read_text())

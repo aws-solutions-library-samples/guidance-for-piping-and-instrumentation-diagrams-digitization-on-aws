@@ -244,6 +244,8 @@ def ground(cloud, band=1.0, tol=0.04, slope=0.3, refits=2, protect=None):
     up = None if cloud.normal is None else np.abs(cloud.normal[:, 2]) >= 1 - slope
     if up is not None and (seed & up).sum() >= 100:
         seed = seed & up
+    if seed.sum() < 100:                         # an area above grade (a rack, a platform): no ground
+        return np.zeros(len(z), bool), np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, float(z.min())]), 0.0
     normal, point = fit_plane(cloud.xyz[seed])
     for _ in range(refits):                      # tighten onto the surface it just found
         if normal[2] < 0:

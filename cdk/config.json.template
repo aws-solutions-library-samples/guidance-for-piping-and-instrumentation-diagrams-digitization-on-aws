@@ -48,6 +48,15 @@
     "uploadTrigger": {
       "enabled": true,
       "prefix": "scans/"
+    },
+    "photoFirst": {
+      "enabled": false,
+      "box": null,
+      "boxModelId": "us.anthropic.claude-sonnet-5-5",
+      "tagSurvey": true,
+      "surveyModelId": "us.openai.gpt-6.1-sol",
+      "surveyPanoramas": 15,
+      "photoCheck": true
     }
   },
   "orchestration": {

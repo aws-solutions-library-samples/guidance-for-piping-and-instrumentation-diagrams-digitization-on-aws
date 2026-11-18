@@ -182,8 +182,6 @@ the plant is small, and the rules were tuned on it.
   long-radius bends and flanged valves are untested.
 - **Topology cannot always separate instruments.** Two transmitters on the same vessel can be
   swapped unless classification tells them apart.
-- **E57 input needs `pye57`,** which is not in the deployed bundle; convert to LAZ first, or add the
-  `e57` extra to `cdk/scanner/requirements.txt`.
 
 ## Run locally
 

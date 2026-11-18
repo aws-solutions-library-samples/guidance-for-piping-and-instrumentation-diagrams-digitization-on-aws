@@ -38,6 +38,27 @@ export interface ScanConfig {
   maxScanPoints: number;
   scanTimeoutMinutes: number;
   uploadTrigger: { enabled: boolean; prefix: string };
+  /**
+   * Photo-first scene graphs (pidtwin.scan.photofirst): for an E57 scan exported with its
+   * panoramas, items and tags come from the photos and the pipes from the points. One area per
+   * execution, so the box is normally set per run (config.photoFirst.box in the execution input).
+   */
+  photoFirst: PhotoFirstConfig;
+}
+
+export interface PhotoFirstConfig {
+  enabled: boolean;
+  /** [xmin, ymin, zmin, xmax, ymax, zmax] in the scan's site metres; null = set per execution. */
+  box: number[] | null;
+  /** Vision model that boxes valves, gauges, instruments, pumps and vessels in the photos. */
+  boxModelId: string;
+  /** Read tag plates from the photos, place them in 3D and attach them to items. */
+  tagSurvey: boolean;
+  surveyModelId: string;
+  /** Panoramas the tag survey reads, spread over the area. */
+  surveyPanoramas: number;
+  /** Ask the box model which item a sign labels when distance leaves it open. */
+  photoCheck: boolean;
 }
 
 export interface StackConfig {
@@ -114,6 +135,20 @@ export function validateConfig(cfg: StackConfig): StackConfig {
     if (s.scanTimeoutMinutes < 5 || s.scanTimeoutMinutes > 465) {
       throw new Error('scan.scanTimeoutMinutes must be between 5 and 465 (AgentCore sessions last at most 8 hours)');
     }
+    const pf = s.photoFirst;
+    if (pf.enabled) {
+      for (const [k, id] of [['boxModelId', pf.boxModelId], ['surveyModelId', pf.surveyModelId]]) {
+        if (!d.allowedModelIds.includes(id)) {
+          throw new Error(`scan.photoFirst.${k} ${id} must be one of digitization.allowedModelIds`);
+        }
+      }
+      if (pf.box !== null && (pf.box.length !== 6 || [0, 1, 2].some((i) => pf.box![i + 3] <= pf.box![i]))) {
+        throw new Error('scan.photoFirst.box must be null or [xmin, ymin, zmin, xmax, ymax, zmax], each max above its min');
+      }
+      if (!Number.isInteger(pf.surveyPanoramas) || pf.surveyPanoramas < 1 || pf.surveyPanoramas > 100) {
+        throw new Error('scan.photoFirst.surveyPanoramas must be an integer from 1 to 100');
+      }
+    }
     if (s.uploadTrigger.enabled && cfg.orchestration.uploadTrigger.enabled
         && s.uploadTrigger.prefix === cfg.orchestration.uploadTrigger.prefix) {
       throw new Error('scan.uploadTrigger.prefix must differ from orchestration.uploadTrigger.prefix, '
@@ -134,9 +169,11 @@ export function loadConfig(): StackConfig {
 }
 
 /** The per-execution part of the scan config, as the PrepareScan Lambda receives it. */
-export function scanDefaults(s: ScanConfig): Pick<ScanConfig, 'modelId' | 'classify' | 'voxel' | 'workers' | 'plantGraph'> {
-  const { modelId, classify, voxel, workers, plantGraph } = s;
-  return { modelId, classify, voxel, workers, plantGraph };
+export function scanDefaults(
+  s: ScanConfig,
+): Pick<ScanConfig, 'modelId' | 'classify' | 'voxel' | 'workers' | 'plantGraph' | 'photoFirst'> {
+  const { modelId, classify, voxel, workers, plantGraph, photoFirst } = s;
+  return { modelId, classify, voxel, workers, plantGraph, photoFirst };
 }
 
 /** The per-execution part of the config, as the PrepareInput Lambda receives it. */

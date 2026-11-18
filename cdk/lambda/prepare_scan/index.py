@@ -14,6 +14,9 @@ config.plantGraph picks the P&ID side:
   "<execution name>" a digitization run in the output bucket: <name>/plant.graph.json
   "latest"           the most recent plant.graph.json in the output bucket
   null               segment and classify only, no matching
+
+config.photoFirst.enabled works one area of an E57 scan with panoramas from its photos; it needs
+config.photoFirst.box, [xmin, ymin, zmin, xmax, ymax, zmax] in the scan's site metres.
 """
 import copy
 import json
@@ -63,7 +66,24 @@ def check_config(cfg):
     workers = cfg.get("workers")
     if not isinstance(workers, int) or not 1 <= workers <= 16:
         raise InputError("workers must be an integer from 1 to 16")
+    pf = cfg.get("photoFirst") or {}
+    if pf.get("enabled"):
+        check_photo_first(pf)
     return cfg
+
+
+def check_photo_first(pf):
+    box = pf.get("box")
+    if (not isinstance(box, list) or len(box) != 6 or not all(isinstance(v, (int, float)) for v in box)
+            or any(box[i + 3] <= box[i] for i in range(3))):
+        raise InputError("photoFirst.box must be [xmin, ymin, zmin, xmax, ymax, zmax] in site metres, "
+                         "each max above its min")
+    for k in ("boxModelId", "surveyModelId"):
+        if pf.get(k) not in ALLOWED_MODEL_IDS:
+            raise InputError(f"photoFirst.{k} {pf.get(k)!r} is not allowed; choose one of {ALLOWED_MODEL_IDS}")
+    n = pf.get("surveyPanoramas")
+    if not isinstance(n, int) or not 1 <= n <= 100:
+        raise InputError("photoFirst.surveyPanoramas must be an integer from 1 to 100")
 
 
 def head(bucket, key):

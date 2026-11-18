@@ -1,5 +1,5 @@
-"""Point clouds: read and write LAS/LAZ (laspy), PLY (built in), E57 (pye57), and the Cloud the
-scan pipeline works on.
+"""Point clouds: read and write LAS/LAZ (laspy), PLY (built in), E57 (e57.py, numpy only), and the
+Cloud the scan pipeline works on.
 
 read_cloud returns a dict with "xyz" (n, 3) float64 metres and, when the file has them, "rgb" (n, 3)
 uint8 and "intensity" (n,) float32 in [0, 1] - the light interface the synthetic generator and the

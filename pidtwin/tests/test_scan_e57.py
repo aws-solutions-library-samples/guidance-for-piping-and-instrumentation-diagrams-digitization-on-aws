@@ -1,6 +1,7 @@
 """Run: .venv/bin/python -m unittest discover tests
 
-The real scans are private, so the E57 tests write their own file with pye57 and read it back.
+The real scans are private, so the E57 tests write their own file with pye57 and read it back
+(reading needs only numpy; pye57 is the writer here, so those tests skip without it).
 """
 import tempfile
 import unittest
@@ -8,12 +9,15 @@ from pathlib import Path
 
 try:
     import numpy as np
-    import pye57
 
     from pidtwin.scan.cloud import Cloud, voxel_downsample
     from pidtwin.scan.e57 import load_e57, panoramas, stations
 except ImportError:  # pip install -e '.[scan]'
     raise unittest.SkipTest("scan extras not installed")
+try:
+    import pye57
+except ImportError:  # pip install -e '.[e57]'
+    pye57 = None
 
 POSE = {"rotation": np.array([0.0, 0.0, 0.0, 1.0]),            # w, x, y, z: 180 deg about z
         "translation": np.array([10.0, -5.0, 2.0])}
@@ -74,6 +78,44 @@ class TestCloud(unittest.TestCase):
         self.assertIsNone(back.intensity)
 
 
+def pack(values, bits):
+    """LSB-first bit packing, as an E57 writer stores Integer and ScaledInteger fields."""
+    acc = sum(int(v) << (bits * i) for i, v in enumerate(values))
+    return acc.to_bytes((bits * len(values) + 7) // 8, "little")
+
+
+class TestDecoder(unittest.TestCase):
+    """The bit-packed field types; real exports and pye57's writer mostly use whole bytes."""
+
+    def field(self, **attrs):
+        import xml.etree.ElementTree as ET
+        from pidtwin.scan.e57 import _Field
+        return _Field(ET.Element("{http://www.astm.org/COMMIT/E57/2010-e57-v1.0}f", attrs), {})
+
+    def test_scaled_integer_records_straddling_packets(self):
+        f = self.field(type="ScaledInteger", minimum="-1000", maximum="1000", scale="0.001", offset="5")
+        self.assertEqual(f.bits, 11)
+        raw = np.array([0, 1, 2000, 999, 1500, 3, 77])           # stored as value - minimum
+        data = pack(raw, 11)
+        f.buf += data[:5]                                          # first packet ends mid-record
+        n = f.available()
+        got = list(f.take(n))
+        f.buf += data[5:]
+        got += list(f.take(len(raw) - n))
+        self.assertTrue(np.allclose(got, (raw - 1000) * 0.001 + 5))
+
+    def test_constant_integer_takes_no_bits(self):
+        f = self.field(type="Integer", minimum="7", maximum="7")
+        self.assertEqual((f.bits, f.available()), (0, None))
+        self.assertEqual(f.take(3).tolist(), [7, 7, 7])
+
+    def test_byte_aligned_integers(self):
+        f = self.field(type="Integer", minimum="0", maximum="255")
+        f.buf += bytes([0, 128, 255])
+        self.assertEqual(f.take(3).tolist(), [0, 128, 255])
+
+
+@unittest.skipIf(pye57 is None, "writing test files needs pye57")
 class TestE57(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -96,6 +138,15 @@ class TestE57(unittest.TestCase):
         self.assertAlmostEqual(float(c.intensity[0]), 0.9, places=5)
         self.assertEqual(c.stations[0]["loaded"], 1)
         self.assertEqual(c.stations[0]["range_max"], 0.5)
+
+    def test_many_packets_read_in_small_chunks(self):
+        rng = np.random.default_rng(3)
+        xyz, rgb = rng.uniform(-50, 50, (120_000, 3)), rng.integers(0, 256, (120_000, 3))
+        write_e57(self.path, xyz, intensity=rng.uniform(0, 1, len(xyz)), rgb=rgb, pose=IDENTITY)
+        c = load_e57(self.path, chunk=7_001)                     # records come back in file order
+        self.assertEqual(len(c), len(xyz))
+        self.assertLess(np.abs(c.xyz - xyz).max(), 1e-5)         # written as single precision
+        self.assertEqual(c.rgb.tolist(), rgb.tolist())
 
     def test_step_decimates(self):
         write_e57(self.path, np.column_stack([np.arange(1.0, 11), np.zeros(10), np.zeros(10)]))

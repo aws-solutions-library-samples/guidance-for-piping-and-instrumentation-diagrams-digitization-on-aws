@@ -1,4 +1,4 @@
-"""AgentCore Runtime entrypoint: process one 3D scan (segment -> classify -> match against a P&ID).
+"""AgentCore Runtime entrypoint: process one 3D scan (scene graph -> match against a P&ID).
 
 Invoked by the DispatchScan Lambda once per scan, with a Step Functions task token. The entrypoint
 returns {"status": "accepted"} at once and works in a background thread; the session heartbeats the
@@ -11,8 +11,12 @@ Payload:
   {"scanBucket": "...", "scanKey": "scans/area-7.laz", "outputBucket": "...",
    "outputPrefix": "<exec>/scan/", "scanId": "area-7",
    "config": {"modelId": ..., "voxel": 0.01, "classify": true, "workers": 6,
-              "plantGraph": "s3://bucket/key" | null},
+              "plantGraph": "s3://bucket/key" | null,
+              "photoFirst": {"enabled": false, "box": [xmin, ymin, zmin, xmax, ymax, zmax], ...}},
    "taskToken": "..."}
+photoFirst (pidtwin.scan.job.PHOTO_FIRST) works one area of an E57 scan exported with its panoramas:
+items and tags from the photos, pipes from the points. The point limit then applies to the area, not
+the file - a whole-site export can hold far more points than one session segments.
 Without taskToken the scan is processed synchronously and the summary returned (local testing only:
 a long synchronous call blocks the ping endpoint).
 """
@@ -65,6 +69,12 @@ def process(payload):
     classify = bool(cfg.get("classify", True))
     if classify and model_id and ALLOWED_MODEL_IDS and model_id not in ALLOWED_MODEL_IDS:
         raise ValueError(f"model {model_id} is not in the allowed list {sorted(ALLOWED_MODEL_IDS)}")
+    pf = cfg.get("photoFirst") or {}
+    photo_first = bool(pf.get("enabled"))
+    if photo_first:
+        for k in ("boxModelId", "surveyModelId"):
+            if pf.get(k) and ALLOWED_MODEL_IDS and pf[k] not in ALLOWED_MODEL_IDS:
+                raise ValueError(f"photoFirst.{k} {pf[k]} is not in the allowed list {sorted(ALLOWED_MODEL_IDS)}")
     bucket, key = payload["scanBucket"], payload["scanKey"]
     out_bucket = payload.get("outputBucket") or OUTPUT_BUCKET
     if SOURCE_BUCKETS and bucket not in SOURCE_BUCKETS:
@@ -79,12 +89,13 @@ def process(payload):
         raise ValueError(f"{key} is {head['ContentLength'] / 1024 ** 3:.1f} GiB; the limit is "
                          f"{MAX_BYTES / 1024 ** 3:.1f} GiB (raise scan.maxScanMb in cdk/config.json)")
     plant = _plant_graph(cfg.get("plantGraph"))
-    # the cloud is read with laspy/pye57, which need a real file; the session filesystem is ephemeral
+    # laspy and the E57 reader need a real file (seeks); the session filesystem is ephemeral
     with tempfile.TemporaryDirectory() as d:
         local = Path(d) / f"scan{suffix}"
         s3.download_file(bucket, key, str(local))
         n = point_count(local)
-        if n and n > MAX_POINTS:
+        # photo-first reads only its area, and checks that area's points itself
+        if n and n > MAX_POINTS and not (photo_first and suffix == ".e57"):
             raise ValueError(f"{key} has {n:,} points; this session can segment about {MAX_POINTS:,}. "
                              "Split the scan by area, or raise scan.maxScanPoints once the session has "
                              "more memory.")
@@ -93,7 +104,8 @@ def process(payload):
                  cfg.get("plantGraph") or "none")
         result = process_scan(local, S3Sink(out_bucket, payload["outputPrefix"], s3), model_id=model_id,
                               plant_graph=plant, voxel=cfg.get("voxel", 0.01), classify=classify,
-                              workers=cfg.get("workers", 6), logger=log.info)
+                              workers=cfg.get("workers", 6), photo_first=pf if photo_first else None,
+                              max_points=MAX_POINTS, logger=log.info)
     return {**result, "status": "SUCCEEDED", "scanId": payload.get("scanId"),
             "outputPrefix": payload["outputPrefix"], "scanKey": key}
 

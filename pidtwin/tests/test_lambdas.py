@@ -345,7 +345,9 @@ class SdmaStages(unittest.TestCase):
             mod.lambda_handler({"s3Uri": "s3://other/x"}, None)
 
 
-SCAN_DEFAULTS = {"modelId": ALLOWED[0], "classify": True, "voxel": 0.01, "workers": 6, "plantGraph": "latest"}
+SCAN_DEFAULTS = {"modelId": ALLOWED[0], "classify": True, "voxel": 0.01, "workers": 6, "plantGraph": "latest",
+                 "photoFirst": {"enabled": False, "box": None, "boxModelId": ALLOWED[0], "tagSurvey": True,
+                                "surveyModelId": ALLOWED[1], "surveyPanoramas": 15, "photoCheck": True}}
 
 
 class PrepareScan(unittest.TestCase):
@@ -392,6 +394,26 @@ class PrepareScan(unittest.TestCase):
             with self.subTest(over=over), self.assertRaises(self.mod.InputError) as cm:
                 self.run_it(**over)
             self.assertIn(msg, str(cm.exception))
+
+    def test_photo_first_takes_its_box_per_run_over_the_defaults(self):
+        out = self.run_it(config={"photoFirst": {"enabled": True, "box": [0, 0, 0, 5, 4, 3]}})
+        pf = out["config"]["photoFirst"]
+        self.assertEqual((pf["box"], pf["boxModelId"], pf["surveyPanoramas"]), ([0, 0, 0, 5, 4, 3], ALLOWED[0], 15))
+
+    def test_bad_photo_first_config_is_rejected(self):
+        on = {"enabled": True, "box": [0, 0, 0, 5, 4, 3]}
+        bad = [
+            ({"enabled": True}, "photoFirst.box"),                                  # no area given
+            ({**on, "box": [0, 0, 0, 5, 4]}, "photoFirst.box"),
+            ({**on, "box": [5, 0, 0, 0, 4, 3]}, "each max above its min"),
+            ({**on, "boxModelId": "us.example.unlisted"}, "photoFirst.boxModelId"),
+            ({**on, "surveyPanoramas": 0}, "surveyPanoramas"),
+        ]
+        for pf, msg in bad:
+            with self.subTest(pf=pf), self.assertRaises(self.mod.InputError) as cm:
+                self.run_it(config={"photoFirst": pf})
+            self.assertIn(msg, str(cm.exception))
+        self.run_it(config={"photoFirst": {"box": [0, 0]}})                        # off: not checked
 
     def test_oversized_scan_is_rejected(self):
         self.mod.s3.objects["in", "scans/big.laz"] = b"x" * (2 * 1024 * 1024)

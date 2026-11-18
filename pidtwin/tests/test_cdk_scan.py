@@ -114,6 +114,22 @@ class ScanStack(unittest.TestCase):
             synth({"enabled": True, "modelId": "us.example.unlisted-model"})
         self.assertIn("must be one of digitization.allowedModelIds", str(cm.exception))
 
+    def test_photo_first_is_off_by_default_and_reaches_prepare_scan(self):
+        fns = [v for v in self.scan_resources(self.on, "AWS::Lambda::Function").values()
+               if "DEFAULT_CONFIG" in v["Properties"]["Environment"]["Variables"]]
+        self.assertEqual(len(fns), 1)                                 # PrepareScan
+        cfg = json.loads(fns[0]["Properties"]["Environment"]["Variables"]["DEFAULT_CONFIG"])
+        pf = cfg["photoFirst"]
+        self.assertEqual((pf["enabled"], pf["box"]), (False, None))
+        self.assertLessEqual({"boxModelId", "tagSurvey", "surveyModelId", "surveyPanoramas", "photoCheck"}, set(pf))
+
+    def test_an_unlisted_photo_first_model_is_rejected(self):
+        with self.assertRaises(AssertionError) as cm:
+            synth({"enabled": True, "photoFirst": {"enabled": True, "box": None, "boxModelId": "us.example.unlisted",
+                                                   "tagSurvey": True, "surveyModelId": "us.openai.gpt-6.1-sol",
+                                                   "surveyPanoramas": 15, "photoCheck": True}})
+        self.assertIn("scan.photoFirst.boxModelId", str(cm.exception))
+
     def test_the_runtime_may_read_the_input_bucket_and_write_the_output_bucket(self):
         policies = [v for k, v in self.on["Resources"].items()
                     if k.startswith("ScanRuntime") and v["Type"] == "AWS::IAM::Policy"]

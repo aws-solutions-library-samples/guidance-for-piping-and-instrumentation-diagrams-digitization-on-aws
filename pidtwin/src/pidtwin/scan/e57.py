@@ -1,9 +1,18 @@
-"""Read ASTM E57 scanner files (Leica, Faro, Trimble, ...) into a Cloud in the site frame.
+"""Read ASTM E57 scanner files (Leica, Faro, Trimble, NavVis, ...) into a Cloud in the site frame.
 
-Points come from pye57 (MIT, wrapping libE57Format); the panorama images do not, so the XML
-section and image blobs are read here directly. An E57 file is paged: every 1024-byte page ends
-in a 4-byte CRC that is not part of the logical byte stream, so raw seeks into it return garbage
-unless the checksums are skipped.
+Pure numpy: the XML section, the point records and the image blobs are all decoded here, so the
+reader runs wherever numpy does (AgentCore runtimes are arm64 Linux, which pye57 ships no wheel
+for). pye57 (MIT, wrapping libE57Format) is only used to write test files (write_e57).
+
+The file format, as far as reading needs it:
+- The file is paged: every 1024-byte page ends in a 4-byte CRC that is not part of the logical byte
+  stream, so raw seeks into it return garbage unless the checksums are skipped.
+- Each scan's points are a CompressedVector section: a 32-byte header, then data packets. Each data
+  packet carries a slice of every field's bytestream, in prototype order; a field's bytestream is
+  the concatenation of its slices across packets, and records may straddle packets.
+- Float fields are raw little-endian IEEE values. Integer and ScaledInteger fields are bit-packed
+  LSB first at ceil(log2(maximum - minimum + 1)) bits per value, stored as value - minimum; a field
+  whose minimum equals its maximum takes no bits at all.
 
 Quirks seen in real exports, all handled here:
 - Points may be spherical (range/azimuth/elevation) rather than cartesian.
@@ -12,6 +21,7 @@ Quirks seen in real exports, all handled here:
 - Range can be clipped by the export ("Compatibility Mode" caps a Leica station at 20 m), which
   makes each file a bubble around its station rather than a view of the whole site.
 """
+import re
 import struct
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -22,6 +32,7 @@ from .cloud import Cloud, voxel_downsample
 
 PAGE, PAGE_DATA = 1024, 1020
 BLOB_HEADER = 16  # sectionId + reserved + logical length, before the payload
+E57_NS = "http://www.astm.org/COMMIT/E57/2010-e57-v1.0"
 
 
 def _logical(f, phys, n):
@@ -37,34 +48,52 @@ def _logical(f, phys, n):
     return bytes(out)
 
 
-def xml_root(path):
+def _xml(path):
     with open(path, "rb") as f:
         sig, major, minor, length, xmloff, xmllen = struct.unpack("<8sIIQQQ", _logical(f, 0, 40))
         if sig != b"ASTM-E57":
             raise ValueError(f"{path}: not an E57 file")
-        return ET.fromstring(_logical(f, xmloff, xmllen).decode("utf-8"))
+        text = _logical(f, xmloff, xmllen).decode("utf-8")
+    # extension fields are named by their prefix (nor:normalX), which ElementTree does not keep
+    prefixes = {uri: p for p, uri in re.findall(r'xmlns:([\w.-]+)="([^"]+)"', text)}
+    return ET.fromstring(text), prefixes
+
+
+def xml_root(path):
+    return _xml(path)[0]
+
+
+def _local(tag, prefixes):
+    ns, _, name = tag[1:].partition("}") if tag.startswith("{") else ("", "", tag)
+    return name if ns in ("", E57_NS) or ns not in prefixes else f"{prefixes[ns]}:{name}"
+
+
+def quat_matrix(w, x, y, z):
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def _scans(path):
+    """(XML element, prefixes) per scan."""
+    root, prefixes = _xml(path)
+    return root.findall("{*}data3D/{*}vectorChild"), prefixes
 
 
 def stations(path):
     """Per-station metadata, without reading any points."""
-    import pye57
-    f = pye57.E57(str(path))
+    scans, prefixes = _scans(path)
     out = []
-    for i in range(f.scan_count):
-        h = f.get_header(i)
-        out.append({"file": Path(path).name, "scan": i, "guid": h.guid,
-                    "name": _text(f.data3d[i], "name") or f"{Path(path).stem}:{i}",
-                    "point_count": int(h.point_count), "fields": list(h.point_fields),
-                    "position": [float(v) for v in h.translation],
-                    "rotation": [float(v) for v in h.rotation]})
+    for i, d in enumerate(scans):
+        pts = d.find("{*}points")
+        out.append({"file": Path(path).name, "scan": i, "guid": _xtext(d, "{*}guid"),
+                    "name": _xtext(d, "{*}name") or f"{Path(path).stem}:{i}",
+                    "point_count": int(pts.get("recordCount")),
+                    "fields": [_local(c.tag, prefixes) for c in pts.find("{*}prototype")],
+                    "position": [_xfloat(d, f"{{*}}pose/{{*}}translation/{{*}}{k}") for k in "xyz"],
+                    "rotation": [_xfloat(d, f"{{*}}pose/{{*}}rotation/{{*}}{k}") if d.find("{*}pose") is not None
+                                 else float(k == "w") for k in "wxyz"]})
     return out
-
-
-def _text(node, name):
-    try:
-        return node[name].value()
-    except Exception:
-        return None
 
 
 CHUNK = 2_000_000           # points held in memory at once; ~100 MB of buffers
@@ -89,15 +118,14 @@ def load_e57(path, scan=None, voxel=None, step=1, min_range=0.1, max_range=None,
     the chunk boundaries - so a voxel split across two chunks ends up at the mean of two means,
     which is off by well under one voxel.
     """
-    import pye57
-    f = pye57.E57(str(path))
     opts = dict(voxel=voxel, step=step, min_range=min_range, max_range=max_range, bbox=bbox,
                 colors=colors, intensity=intensity, normals=normals, chunk=chunk)
-    want = range(f.scan_count) if scan is None else [scan]
-    return Cloud.concat([_scan(f, i, path, opts) for i in want])
+    meta = stations(path)
+    want = range(len(meta)) if scan is None else [scan]
+    return Cloud.concat([_scan(path, i, meta[i], opts) for i in want])
 
 
-def _registered(h, spherical):
+def _registered(meta, spherical):
     """True if the scan is a registered cloud rather than one station's own view.
 
     A merged export carries an identity pose at the site origin while its points sit hundreds of
@@ -105,11 +133,12 @@ def _registered(h, spherical):
     the pose where the scanner stood. (A station that really stood on the site origin would be
     misread here; pass max_range=None for it.)
     """
-    return not spherical and not np.any(h.translation) and h.rotation[0] == 1 and not np.any(h.rotation[1:])
+    r = meta["rotation"]
+    return not spherical and not np.any(meta["position"]) and r[0] == 1 and not np.any(r[1:])
 
 
-def _fields(h, colors, intensity, normals):
-    have = set(h.point_fields)
+def _fields(have, colors, intensity, normals):
+    have = set(have)
     want = [f for f in ("sphericalRange", "sphericalAzimuth", "sphericalElevation",
                         "cartesianX", "cartesianY", "cartesianZ") if f in have]
     if intensity and "intensity" in have:
@@ -121,33 +150,128 @@ def _fields(h, colors, intensity, normals):
     return want
 
 
-def _reader(f, h, fields, chunk):
-    """Chunked point reader. Yields views into reused buffers, so consumers must copy."""
-    from pye57 import libe57
-    data, buffers = {}, libe57.VectorSourceDestBuffer()
-    for name in fields:
-        data[name] = np.empty(chunk, DTYPES.get(name, np.float32))
-        buffers.append(libe57.SourceDestBuffer(f.image_file, name, data[name], chunk, True, True))
-    reader = h.points.reader(buffers)
-    try:
-        while (n := reader.read()):
-            yield {k: v[:n] for k, v in data.items()}
-    finally:
-        reader.close()
+class _Field:
+    """One prototype field: how its bytestream decodes."""
+
+    def __init__(self, el, prefixes):
+        self.name = _local(el.tag, prefixes)
+        kind = el.get("type")
+        if kind == "Float":
+            self.float = np.dtype("<f4" if el.get("precision") == "single" else "<f8")
+            self.bits = self.float.itemsize * 8
+        elif kind in ("Integer", "ScaledInteger"):
+            self.float = None
+            self.min = int(el.get("minimum", 0))
+            span = int(el.get("maximum", 0)) - self.min
+            self.bits = max(span, 0).bit_length()          # = ceil(log2(span + 1))
+            self.scale = float(el.get("scale", 1)) if kind == "ScaledInteger" else None
+            self.offset = float(el.get("offset", 0)) if kind == "ScaledInteger" else 0.0
+            if self.bits > 57 and self.bits != 64:
+                raise NotImplementedError(f"{self.name}: {self.bits}-bit integers")
+        else:
+            raise ValueError(f"{self.name}: unsupported E57 point field type {kind!r}")
+        self.buf, self.bit = bytearray(), 0       # undecoded bytes; bit offset into buf[0]
+
+    def available(self):
+        return (len(self.buf) * 8 - self.bit) // self.bits if self.bits else None
+
+    def take(self, n):
+        if self.float is not None:
+            out = np.frombuffer(bytes(self.buf[:n * self.float.itemsize]), self.float)
+            del self.buf[:n * self.float.itemsize]
+            return out
+        if not self.bits:
+            v = np.zeros(n, np.int64)
+        elif self.bit == 0 and self.bits in (8, 16, 32, 64):
+            v = np.frombuffer(bytes(self.buf[:n * self.bits // 8]), f"<u{self.bits // 8}").astype(np.int64)
+            del self.buf[:n * self.bits // 8]
+        else:
+            end = self.bit + n * self.bits
+            a = np.frombuffer(bytes(self.buf[:(end + 7) // 8]) + bytes(8), np.uint8)
+            pos = self.bit + self.bits * np.arange(n, dtype=np.int64)
+            byte, shift = pos >> 3, (pos & 7).astype(np.uint64)
+            word = np.zeros(n, np.uint64)
+            for k in range(min(8, (self.bits + 7) // 8 + 1)):
+                word |= a[byte + k].astype(np.uint64) << np.uint64(8 * k)
+            v = ((word >> shift) & np.uint64((1 << self.bits) - 1)).astype(np.int64)
+            del self.buf[:end // 8]
+            self.bit = end % 8
+        v = v + self.min
+        return v * self.scale + self.offset if self.scale is not None else v
 
 
-def _scan(f, i, path, opts):
-    h = f.get_header(i)
-    fields = _fields(h, opts["colors"], opts["intensity"], opts["normals"])
+class _LogicalStream:
+    """Sequential logical bytes from a physical offset, read a megabyte of pages at a time."""
+
+    def __init__(self, f, phys, block=1024):
+        self.f, self.block = f, block
+        page, inpage = divmod(phys, PAGE)
+        self.page, self.buf = page, bytearray()
+        f.seek(page * PAGE)
+        self._fill()
+        del self.buf[:inpage]
+
+    def _fill(self):
+        self.f.seek(self.page * PAGE)
+        raw = self.f.read(self.block * PAGE)
+        whole = len(raw) // PAGE
+        if not whole:
+            raise EOFError("E57 file ends inside a compressed vector")
+        pages = np.frombuffer(raw[:whole * PAGE], np.uint8).reshape(whole, PAGE)[:, :PAGE_DATA]
+        self.buf += pages.tobytes()
+        self.page += whole
+
+    def read(self, n):
+        while len(self.buf) < n:
+            self._fill()
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+
+def _reader(path, scan_index, fields, chunk):
+    """Records of one scan's wanted fields, up to about `chunk` at a time."""
+    scans, prefixes = _scans(path)
+    pts = scans[scan_index].find("{*}points")
+    proto = [_Field(c, prefixes) for c in pts.find("{*}prototype")]
+    wanted = [p for p in proto if p.name in fields]
+    total, done = int(pts.get("recordCount")), 0
+    with open(path, "rb") as f:
+        head = _LogicalStream(f, int(pts.get("fileOffset"))).read(32)
+        section_id, data_phys = head[0], struct.unpack("<Q", head[16:24])[0]
+        if section_id != 1:
+            raise ValueError(f"{path}: scan {scan_index} points are not a compressed vector section")
+        stream = _LogicalStream(f, data_phys)
+        while done < total:
+            ptype, _, lm1 = struct.unpack("<BBH", stream.read(4))
+            body = stream.read(lm1 + 1 - 4)
+            if ptype == 1:                                  # data; 0 = index, 2 = empty
+                count = struct.unpack("<H", body[:2])[0]
+                lengths = struct.unpack(f"<{count}H", body[2:2 + 2 * count])
+                at = 2 + 2 * count
+                for p, n in zip(proto, lengths):
+                    if p in wanted:
+                        p.buf += body[at:at + n]
+                    at += n
+            avail = [a for a in (p.available() for p in wanted) if a is not None]
+            n = min(min(avail) if avail else total, total - done)
+            if n >= chunk or (n and done + n == total):
+                yield {p.name: p.take(n) for p in wanted}
+                done += n
+        # a field with no bits (constant) never limits the count above, so `total` closes the loop
+
+
+def _scan(path, i, meta, opts):
+    fields = _fields(meta["fields"], opts["colors"], opts["intensity"], opts["normals"])
     spherical = "sphericalRange" in fields
-    registered = _registered(h, spherical)
+    registered = _registered(meta, spherical)
     step, bbox = opts["step"], opts["bbox"]
-    rot, trans = np.asarray(h.rotation_matrix), np.asarray(h.translation)
-    meta = stations(path)[i]
+    rot, trans = quat_matrix(*meta["rotation"]), np.asarray(meta["position"], float)
+    meta = dict(meta)
     if registered:
         meta["origin"] = "registered"
     parts, loaded, far, returns = [], 0, 0.0, 0
-    for raw in _reader(f, h, fields, opts["chunk"]):
+    for raw in _reader(path, i, fields, opts["chunk"]):
         if spherical:
             rng = raw["sphericalRange"]
         else:
