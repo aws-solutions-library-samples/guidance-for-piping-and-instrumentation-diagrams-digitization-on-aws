@@ -5,7 +5,7 @@ until the agent calls SendTaskSuccess / SendTaskFailure with the token (see cdk/
 Each attempt gets its own session id (execution, scan, retry count), so a retry after a heartbeat
 timeout never lands on a session that is still busy with the earlier attempt.
 
-Event: {"taskToken", "execution", "retryCount", "scan": {"scanId", "scanBucket", "scanKey",
+Event: {"taskToken", "execution", "retryCount", "scan": {"scanId", "scanBucket", "scanKey", "fileName",
         "outputPrefix"}, "bucket", "config"}
 """
 import hashlib
@@ -29,7 +29,7 @@ def lambda_handler(event, context):
     scan = event["scan"]
     session = hashlib.sha256(
         f"{event['execution']}|{scan['scanId']}|{event.get('retryCount', 0)}".encode()).hexdigest()
-    payload = {"scanBucket": scan["scanBucket"], "scanKey": scan["scanKey"],
+    payload = {"scanBucket": scan["scanBucket"], "scanKey": scan["scanKey"], "fileName": scan.get("fileName"),
                "outputBucket": event["bucket"], "outputPrefix": scan["outputPrefix"],
                "scanId": scan["scanId"], "config": event["config"], "taskToken": event["taskToken"]}
     resp = agentcore.invoke_agent_runtime(agentRuntimeArn=RUNTIME_ARN, runtimeSessionId=session,

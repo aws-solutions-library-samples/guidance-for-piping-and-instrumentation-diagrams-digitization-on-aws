@@ -30,7 +30,7 @@ import numpy as np
 
 from ..graph.schema import Graph
 from ..graph.validate import summary, validate
-from .cloud import point_count, read_cloud
+from .cloud import point_count, read_cloud, voxel_indices
 from .segment import segment
 
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheWriteInputTokens", "cacheReadInputTokens")
@@ -41,18 +41,27 @@ PHOTO_FIRST = {"enabled": False, "box": None, "boxModelId": "us.anthropic.claude
                "photoCheck": True, "voxel": 0.03, "margin": 2.0}
 
 
-def _check_points(n, max_points, what):
-    if max_points and n and n > max_points:
-        raise ValueError(f"{what} has {n:,} points; this session can segment about {max_points:,}. "
+# Measured peaks (geometry path, 1 cm voxel, real E57 crops): 3.4M working points 2.1 GiB, 9.9M 3.9 GiB,
+# 17.6M 3.6 GiB. Memory follows the working (voxelised) cloud; the raw read costs about 55 bytes per point
+# (the Cloud plus a float64 copy) before thinning, so the raw guard is a multiple of the working limit.
+RAW_PER_WORKING = 4
+
+
+def _check_points(n, max_points, what, raw=False):
+    limit = max_points * RAW_PER_WORKING if raw and max_points else max_points
+    if limit and n and n > limit:
+        kind = "points to read" if raw else "points after thinning to the working voxel"
+        raise ValueError(f"{what} has {n:,} {kind}; this session handles about {limit:,}. "
                          "Use a smaller area, or raise scan.maxScanPoints once the session has more memory.")
 
 
 def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger):
     t0 = time.time()
-    _check_points(point_count(cloud_path), max_points, Path(cloud_path).name)
+    _check_points(point_count(cloud_path), max_points, Path(cloud_path).name, raw=True)
     cloud = read_cloud(cloud_path)
     n_points = len(cloud["xyz"])
     logger(f"read {n_points:,} points from {Path(cloud_path).name}")
+    _check_points(len(voxel_indices(cloud["xyz"], voxel)), max_points, Path(cloud_path).name)
     g, info = segment(cloud["xyz"], voxel=voxel)
     seconds = {"segment": round(time.time() - t0)}
     logger(f"segmented in {seconds['segment']} s: {len(g.nodes)} nodes, {len(g.edges)} edges")
@@ -98,11 +107,13 @@ def _photo_first(e57, sink, pf, max_points, logger):
     t0 = time.time()
     # pipes leaving the area are fitted a little beyond it, so their ends are not cut at the edge
     cloud = load_cloud(e57, bbox=(lo - pf["margin"], hi + pf["margin"]))
-    _check_points(len(cloud), max_points, f"photoFirst.box (with its {pf['margin']} m margin)")
+    area = f"photoFirst.box (with its {pf['margin']} m margin)"
+    _check_points(len(cloud), max_points, area, raw=True)
     if not len(cloud):
         raise ValueError(f"no points in photoFirst.box {pf['box']}")
     logger(f"read {len(cloud):,} points around the area from {Path(e57).name}")
     work = voxel_downsample(cloud, pf["voxel"])
+    _check_points(len(work), max_points, area)
     scene = build_scene(fit_primitives(work, cylinder_kw={"trials": 20000}), cloud=work)
     seconds = {"segment": round(time.time() - t0)}
     logger(f"pipes fitted in {seconds['segment']} s: {len(scene.nodes)} nodes")
@@ -142,10 +153,12 @@ def _photo_first(e57, sink, pf, max_points, logger):
 
 
 def process_scan(cloud_path, sink, model_id=None, plant_graph=None, voxel=0.01, classify=True, workers=6,
-                 photo_first=None, max_points=None, logger=print):
+                 photo_first=None, max_points=None, load_image=None, logger=print):
     """cloud_path: local LAS/LAZ/PLY/E57 file. plant_graph: Graph to match against, or None.
     photo_first: the photoFirst config ({"enabled", "box", "boxModelId", ...}, see PHOTO_FIRST), or
-    None. max_points: refuse a cloud (or a photo-first area) with more points than this.
+    None. max_points: refuse a cloud (or a photo-first area) with more working points than this
+    after thinning to the voxel, or more than RAW_PER_WORKING times as many raw points.
+    load_image: uri -> bytes or None, embeds the plant graph's s3:// sheet images in review.html.
     Returns a small summary (path, counts, issues, match summary, usage, cost) for the orchestrator."""
     t0 = time.time()
     path, note = "geometry", None
@@ -179,7 +192,8 @@ def process_scan(cloud_path, sink, model_id=None, plant_graph=None, voxel=0.01, 
         rep = match(g, plant_graph)
         sink.save("match.json", rep)
         with tempfile.TemporaryDirectory() as d:
-            sink.save("review.html", build_page(rep, g, plant_graph, Path(d) / "review.html").read_bytes())
+            sink.save("review.html", build_page(rep, g, plant_graph, Path(d) / "review.html",
+                                                load_image=load_image).read_bytes())
         match_summary = rep["summary"]
         seconds["match"] = round(time.time() - t)
 

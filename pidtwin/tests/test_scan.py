@@ -337,7 +337,25 @@ class Job(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             process_scan(self._cloud(plant=False), LocalSink(f"{self.dir.name}/out/"), classify=False,
                          max_points=1000, logger=lambda *_: None)
-        self.assertIn("this session can segment about 1,000", str(cm.exception))
+        self.assertIn("points to read; this session handles about 4,000", str(cm.exception))
+
+    def test_the_limit_counts_working_points_not_raw_points(self):
+        """A dense scan with more raw points than the limit runs if its thinned cloud fits."""
+        from pidtwin.digitize.artifacts import LocalSink
+        from pidtwin.scan.cloud import read_cloud, voxel_indices
+        from pidtwin.scan.job import process_scan
+        path = self._cloud(plant=False)
+        xyz = read_cloud(path)["xyz"]
+        raw, working = len(xyz), len(voxel_indices(xyz, 0.01))
+        self.assertLess(working, raw)
+        limit = (working + raw) // 2                  # under raw, over working
+        summary = process_scan(path, LocalSink(f"{self.dir.name}/ok/"), classify=False, max_points=limit,
+                               logger=lambda *_: None)
+        self.assertEqual(summary["points"], raw)
+        with self.assertRaises(ValueError) as cm:      # under working, raw still within 4x
+            process_scan(path, LocalSink(f"{self.dir.name}/no/"), classify=False,
+                         max_points=max(working - 1, raw // 4 + 1), logger=lambda *_: None)
+        self.assertIn("after thinning to the working voxel", str(cm.exception))
 
     def test_photo_first_fits_the_area_and_hands_it_to_the_photo_step(self):
         """The photo step itself (boxes, tags) needs real panoramas and Bedrock; here it is stubbed."""

@@ -50,6 +50,7 @@ if (config.sdma.enabled) {
     config,
     networking: network.networking,
     stateMachine: digitization.stateMachine,
+    scanStateMachine: digitization.scanStateMachine,
     outputBucket: digitization.outputBucket,
     runtime: digitization.runtime,
   });

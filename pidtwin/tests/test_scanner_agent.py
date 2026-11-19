@@ -59,6 +59,25 @@ class Callbacks(unittest.TestCase):
                          ("SUCCEEDED", "ex/scan/", "area-7"))
         mod.sfn.send_task_failure.assert_not_called()
 
+    def test_sdma_content_is_read_by_its_file_name(self):
+        """SDMA's content store keys have no extension; the file name says what the cloud is."""
+        mod = load()
+        payload = {**PAYLOAD, "scanBucket": "sdma", "scanKey": "p/Data/ab.xxh128", "fileName": "Area 7.e57"}
+        with mock.patch.object(mod, "process_scan", return_value={"match": {"matched": 12}}) as ps:
+            mod._background(payload, mod.app.add_async_task("t"))
+        self.assertEqual(ps.call_args.args[0].suffix, ".e57")
+        out = json.loads(mod.sfn.send_task_success.call_args.kwargs["output"])
+        self.assertEqual((out["matched"], out["plantGraph"]), (12, "s3://out/run-1/plant.graph.json"))
+
+    def test_match_fields_are_set_without_a_plant_graph(self):
+        """The SDMA connector maps matched and plantGraph, so they are never missing."""
+        mod = load()
+        payload = {**PAYLOAD, "config": {**PAYLOAD["config"], "plantGraph": None}}
+        with mock.patch.object(mod, "process_scan", return_value={"match": None}):
+            mod._background(payload, mod.app.add_async_task("t"))
+        out = json.loads(mod.sfn.send_task_success.call_args.kwargs["output"])
+        self.assertEqual((out["matched"], out["plantGraph"]), (0, "none"))
+
     def test_outputs_go_to_the_output_bucket_not_the_scan_bucket(self):
         mod = load()
         with mock.patch.object(mod, "process_scan", return_value={}) as ps:

@@ -4,6 +4,7 @@ Each inconsistency from the matcher is listed with the P&ID item cropped from it
 the scene item's attributes. Buttons record decisions; "Download fixes.json" saves them (merged with
 any fixes passed in), ready for: pidtwin match ... --fixes fixes.json
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -134,13 +135,20 @@ render();
 KEEP = ("category", "dexpi_class", "tag", "nominal_size", "line_number", "sheet", "bbox", "position")
 
 
-def build_page(report, scene, pid, out, fixes=None):
-    """Write the review page to out. Sheet images are linked relative to it, not embedded."""
+def build_page(report, scene, pid, out, fixes=None, load_image=None):
+    """Write the review page to out. Local sheet images are linked relative to it. load_image(uri) ->
+    PNG bytes or None embeds the others (s3:// sheet images, for pages that are downloaded or opened
+    away from the files)."""
     out = Path(out)
     images = {}
     for s in pid.sheets:
-        if s.get("image") and Path(s["image"]).exists():
-            images[s["id"]] = os.path.relpath(Path(s["image"]).resolve(), out.parent.resolve())
+        src = s.get("image")
+        if not src:
+            continue
+        if not src.startswith("s3://") and Path(src).exists():
+            images[s["id"]] = os.path.relpath(Path(src).resolve(), out.parent.resolve())
+        elif load_image and (data := load_image(src)):
+            images[s["id"]] = "data:image/png;base64," + base64.b64encode(data).decode()
     nodes = lambda g: {n.id: {k: v for k, v in n.model_dump().items() if k in KEEP and v is not None} for n in g.nodes}
     pid_nodes = nodes(pid)
     for n in pid_nodes.values():  # single-sheet graphs carry the drawing number; images are keyed by sheet id

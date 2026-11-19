@@ -243,6 +243,150 @@ class SdmaStart(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+class SdmaStartScan(unittest.TestCase):
+    def setUp(self):
+        self.mod = load("sdma_start_scan", {"STATE_MACHINE_ARN": "arn:aws:states:us-east-1:1:stateMachine:scan",
+                                            "CONTENT_BUCKET": "sdma", "OUTPUT_BUCKET": "out"})
+        self.calls = []
+        calls = self.calls
+
+        class Sfn:
+            def start_execution(self, **kw):
+                calls.append(kw)
+                return {"executionArn": f"arn:aws:states:us-east-1:1:execution:scan:{kw['name']}"}
+        self.mod.sfn = Sfn()
+
+    def test_starts_named_execution_with_overrides(self):
+        out = self.mod.lambda_handler({"runId": "inv-1", "s3Uri": "s3://sdma/ab/cd", "path": "site/Area 7.E57",
+                                       "modelId": ALLOWED[1], "plantGraph": "inv-0",
+                                       "photoFirstBox": "0, 0, 0, 5, 4.5, 3"}, None)
+        self.assertEqual(out["outputPrefix"], "s3://out/inv-1/")
+        self.assertEqual(self.calls[0]["name"], "inv-1")
+        self.assertEqual(json.loads(self.calls[0]["input"]),
+                         {"bucket": "sdma", "key": "ab/cd", "fileName": "Area 7.E57",
+                          "config": {"modelId": ALLOWED[1], "plantGraph": "inv-0",
+                                     "photoFirst": {"enabled": True, "box": [0, 0, 0, 5, 4.5, 3]}}})
+
+    def test_empty_parameters_keep_the_defaults_but_skip_matching(self):
+        ok = {"runId": "inv-1", "s3Uri": "s3://sdma/ab", "path": "a.laz"}
+        self.mod.lambda_handler({**ok, "modelId": "", "plantGraph": "", "photoFirstBox": ""}, None)
+        # no plantGraph: no match in the scan run; the pair connector matches within the asset
+        self.assertEqual(json.loads(self.calls[0]["input"])["config"], {"plantGraph": None})
+        self.mod.lambda_handler({**ok, "plantGraph": "latest"}, None)
+        self.assertEqual(json.loads(self.calls[1]["input"])["config"], {"plantGraph": "latest"})
+
+    def test_rejects_bad_events(self):
+        ok = {"runId": "inv-1", "s3Uri": "s3://sdma/ab", "path": "a.laz"}
+        for bad, msg in [({"runId": "a b"}, "runId"), ({"s3Uri": "s3://other/ab"}, "content bucket"),
+                         ({"path": "area-7.pdf"}, "point cloud"), ({"photoFirstBox": "0,0,0,5,4"}, "six numbers"),
+                         ({"photoFirstBox": "a,b,c,d,e,f"}, "six numbers")]:
+            with self.assertRaises(ValueError) as e:
+                self.mod.lambda_handler({**ok, **bad}, None)
+            self.assertIn(msg, str(e.exception))
+        self.assertEqual(self.calls, [])
+
+
+class SdmaPair(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        from pidtwin.graph.build import build_graph
+        from pidtwin.match.simulate import simulate
+        self.mod = load("sdma_pair", {"OUTPUT_BUCKET": "out", "CONTENT_BUCKET": "sdma"})
+        plant = build_graph(SHEET, sheet="a")
+        scene, _ = simulate(plant)
+        self.assertEqual((plant.source, scene.source), ("pid", "scene"))
+        self.mod.s3.objects["sdma", "p/Data/plant.xxh128"] = plant.model_dump_json().encode()
+        self.mod.s3.objects["sdma", "p/Data/scene.xxh128"] = scene.model_dump_json().encode()
+
+    def run_it(self, inv, key, asset="asset-1"):
+        return self.mod.lambda_handler({"invocationId": inv, "assetId": asset, "s3Uri": f"s3://sdma/{key}"}, None)
+
+    def test_matches_only_once_the_asset_has_both_graphs(self):
+        objects = self.mod.s3.objects
+        first = self.run_it("inv-1", "p/Data/plant.xxh128")
+        self.assertEqual((first["status"], first["matched"]), ("PENDING", 0))
+        self.assertEqual(first["matchPrefix"], "s3://out/sdma-pairs/asset-1/inv-1/")
+        self.assertNotIn(("out", "sdma-pairs/asset-1/inv-1/match.json"), objects)
+        self.assertEqual(self.run_it("inv-x", "p/Data/scene.xxh128", asset="asset-2")["status"], "PENDING")
+
+        second = self.run_it("inv-2", "p/Data/scene.xxh128")
+        self.assertEqual(second["status"], "MATCHED")
+        self.assertGreater(second["matched"], 0)
+        rep = json.loads(objects["out", "sdma-pairs/asset-1/inv-2/match.json"])
+        self.assertEqual(rep["inputs"], {"scene": "s3://sdma/p/Data/scene.xxh128", "plant": "s3://sdma/p/Data/plant.xxh128"})
+        self.assertEqual(rep["summary"]["matched"], second["matched"])
+        self.assertIn(("out", "sdma-pairs/asset-1/inv-2/review.html"), objects)
+        ready = json.loads(objects["out", "sdma-pairs/asset-1/inv-2/scan-match-ready.json"])  # starts the alert
+        self.assertEqual((ready["matched"], ready["fixes"]), (second["matched"], 0))
+        self.assertNotIn(("out", "sdma-pairs/asset-1/inv-1/scan-match-ready.json"), objects)  # pending: no alert
+        self.assertNotIn(b"data:image/png", objects["out", "sdma-pairs/asset-1/inv-2/review.html"])  # no image yet
+        # a re-run of either side matches again, against the other's latest graph
+        self.assertEqual(self.run_it("inv-3", "p/Data/plant.xxh128")["status"], "MATCHED")
+
+    def test_uploaded_fixes_are_applied_now_and_to_later_matches(self):
+        import re
+        from pidtwin.graph.schema import Graph
+        objects = self.mod.s3.objects
+        scene = Graph.model_validate_json(objects["sdma", "p/Data/scene.xxh128"])
+        plant = Graph.model_validate_json(objects["sdma", "p/Data/plant.xxh128"])
+        s_id = next(n.id for n in scene.nodes if n.category == "valve")
+        p_id = next(n.id for n in plant.nodes if n.category == "equipment")
+        fixes = {"match": [[s_id, p_id]], "extra": [], "forbid": [], "missing": []}
+        objects["sdma", "p/Data/fixes.xxh128"] = json.dumps(fixes).encode()
+
+        early = self.run_it("inv-0", "p/Data/fixes.xxh128")      # before any graph: kept, nothing to match
+        self.assertEqual(early["status"], "PENDING")
+        self.run_it("inv-1", "p/Data/plant.xxh128")
+        out = self.run_it("inv-2", "p/Data/scene.xxh128")
+        self.assertEqual((out["status"], out["fixes"]), ("MATCHED", 1))
+        rep = json.loads(objects["out", "sdma-pairs/asset-1/inv-2/match.json"])
+        forced = {(m["scene"], m.get("pid")) for m in rep["matches"] if m["how"] == "fixed"}
+        self.assertEqual(forced, {(s_id, p_id)})
+        self.assertEqual(rep["inputs"]["fixes"], "s3://sdma/p/Data/fixes.xxh128")
+        page = objects["out", "sdma-pairs/asset-1/inv-2/review.html"].decode()
+        data = json.loads(re.search(r"const D = (.*?);\nconst fixes", page, re.S).group(1))
+        self.assertEqual(data["fixes"]["match"], [[s_id, p_id]])  # the page starts from the decisions
+
+        # a newer upload replaces the fixes, and matches at once
+        objects["sdma", "p/Data/fixes2.xxh128"] = json.dumps({"missing": [p_id]}).encode()
+        again = self.run_it("inv-3", "p/Data/fixes2.xxh128")
+        self.assertEqual((again["status"], again["fixes"]), ("MATCHED", 1))
+        rep = json.loads(objects["out", "sdma-pairs/asset-1/inv-3/match.json"])
+        self.assertFalse([m for m in rep["matches"] if m["how"] == "fixed"])
+
+    def test_bad_fixes_are_rejected(self):
+        for doc in ([], {}, {"match": [["a"]]}, {"extra": "S1"}, {"other": []}):
+            self.mod.s3.objects["sdma", "p/Data/bad.xxh128"] = json.dumps(doc).encode()
+            with self.subTest(doc=doc), self.assertRaises(ValueError):
+                self.run_it("inv-1", "p/Data/bad.xxh128")
+        self.assertNotIn(("out", "sdma-pairs/asset-1/fixes.json"), self.mod.s3.objects)
+
+    def test_sheet_images_in_the_output_bucket_are_embedded(self):
+        from pidtwin.graph.schema import Graph
+        objects = self.mod.s3.objects
+        plant = Graph.model_validate_json(objects["sdma", "p/Data/plant.xxh128"])
+        sid = plant.sheets[0]["id"] if plant.sheets else "a"
+        plant.sheets = [{"id": sid, "image": "s3://out/run/pages/a.png"}]
+        objects["sdma", "p/Data/plant.xxh128"] = plant.model_dump_json().encode()
+        objects["out", "run/pages/a.png"] = png_bytes()
+        self.run_it("inv-1", "p/Data/plant.xxh128")
+        self.run_it("inv-2", "p/Data/scene.xxh128")
+        self.assertIn(b"data:image/png;base64,", objects["out", "sdma-pairs/asset-1/inv-2/review.html"])
+
+    def test_rejects_bad_events(self):
+        self.mod.s3.objects["sdma", "p/Data/other.xxh128"] = b'{"source": "dexpi", "nodes": [], "edges": []}'
+        for kw, msg in [({"inv": "a b", "key": "p/Data/plant.xxh128"}, "invocationId"),
+                        ({"inv": "i", "key": "p/Data/plant.xxh128", "asset": "a/b"}, "assetId"),
+                        ({"inv": "i", "key": "p/Data/other.xxh128"}, "Input should be 'pid' or 'scene'")]:
+            with self.assertRaises(Exception) as e:
+                self.run_it(**kw)
+            self.assertIn(msg, str(e.exception))
+        with self.assertRaises(ValueError) as e:
+            self.mod.lambda_handler({"invocationId": "i", "assetId": "a", "s3Uri": "s3://other/x"}, None)
+        self.assertIn("content bucket", str(e.exception))
+        self.assertFalse([k for b, k in self.mod.s3.objects if k.startswith("sdma-pairs/")])
+
+
 def load_sdma(name, env):
     """The SDMA stage handler (sdma.py) next to a Lambda's index.py, which it imports."""
     sys.path.insert(0, str(LAMBDA / name))
@@ -322,7 +466,7 @@ class SdmaStages(unittest.TestCase):
 
         out = mod.lambda_handler(event, None)  # sheet b not done yet
         self.assertEqual((out["status"], out["sheetsDone"], out["sheets"]), ("PENDING", 1, 2))
-        self.assertEqual((out["reviewNeeded"], out["reviewReasons"]), (False, ""))
+        self.assertEqual((out["reviewNeeded"], out["reviewReasons"]), (False, "none"))
         self.assertEqual(out["plantPrefix"], "s3://out/r1/")
         self.assertNotIn(("out", "r1/plant.graph.json"), s3.objects)
         self.assertNotIn(("out", "r1/review/Area_7.review.json"), s3.objects)
@@ -367,10 +511,17 @@ class PrepareScan(unittest.TestCase):
     def test_resolves_latest_plant_graph_and_writes_the_manifest(self):
         out = self.run_it()
         self.assertEqual(out["scan"], {"scanId": "area-7", "scanBucket": "in", "scanKey": "scans/area-7.laz",
-                                       "outputPrefix": "ex/scan/"})
+                                       "fileName": "area-7.laz", "outputPrefix": "ex/scan/"})
         self.assertEqual(out["config"]["plantGraph"], "s3://out/run-1/plant.graph.json")
         self.assertEqual(out["source"]["bytes"], 1000)
         self.assertIn(("out", "ex/input.json"), self.mod.s3.objects)
+
+    def test_sdma_content_is_named_by_file_name(self):
+        self.mod.s3.objects["sdma", "p/Data/ab.xxh128"] = b"x" * 1000
+        out = self.run_it(bucket="sdma", key="p/Data/ab.xxh128", fileName="Area 7.E57")
+        self.assertEqual((out["scan"]["scanId"], out["scan"]["fileName"]), ("Area_7", "Area 7.E57"))
+        with self.assertRaises(self.mod.InputError):
+            self.run_it(bucket="sdma", key="p/Data/ab.xxh128")
 
     def test_plant_graph_by_execution_name_or_uri_or_none(self):
         self.assertEqual(self.run_it(config={"plantGraph": "run-1"})["config"]["plantGraph"],
@@ -439,11 +590,12 @@ class PrepareScan(unittest.TestCase):
 class DispatchScan(unittest.TestCase):
     def test_session_differs_per_retry_and_rejection_raises(self):
         mod = load("dispatch_scan", {"AGENT_RUNTIME_ARN": "arn:aws:bedrock-agentcore:us-east-1:1:runtime/r"})
-        sessions, reply = [], {"status": "accepted"}
+        sessions, payloads, reply = [], [], {"status": "accepted"}
 
         class Agent:
             def invoke_agent_runtime(self, **kw):
                 sessions.append(kw["runtimeSessionId"])
+                payloads.append(kw["payload"])
                 return {"response": io.BytesIO(json.dumps(reply).encode())}
         mod.agentcore = Agent()
         scan = {"scanId": "a", "scanBucket": "in", "scanKey": "scans/a.laz", "outputPrefix": "ex/scan/"}
@@ -451,6 +603,9 @@ class DispatchScan(unittest.TestCase):
         mod.lambda_handler(event, None)
         mod.lambda_handler({**event, "retryCount": 1}, None)
         self.assertEqual(len(set(sessions)), 2)
+        self.assertIsNone(json.loads(payloads[0])["fileName"])
+        mod.lambda_handler({**event, "scan": {**scan, "fileName": "a.laz"}}, None)
+        self.assertEqual(json.loads(payloads[-1])["fileName"], "a.laz")
         reply = {"status": "rejected"}
         with self.assertRaises(RuntimeError):
             mod.lambda_handler(event, None)

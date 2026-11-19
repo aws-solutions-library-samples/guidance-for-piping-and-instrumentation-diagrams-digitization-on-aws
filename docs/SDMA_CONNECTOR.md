@@ -149,9 +149,116 @@ the drawing.
 To follow the run in Step Functions, open the execution named after the invocation id, or the
 `pnidExecutionArn` metadata once it is set.
 
+## Scan connector
+
+With `scan.enabled` as well (see [Matching a 3D scan](SCAN_MATCHING.md)), the connector stack also
+deploys `SdmaStartScan`, which starts the scan-matching workflow. Each point cloud uploaded to an asset
+(LAS, LAZ, PLY or E57) is then segmented and matched against a plant graph, and the results come back
+as derived files of the scan.
+
+One connector is enough. The drawing side can also run as [staged connectors](SDMA_STAGES.md),
+because a drawing splits into sheets. A scan does not split: it is one execution and one agent
+session, because segmentation holds the whole cloud in memory. The connector works the same way as
+the drawing connector: a `lambdaInvoke` step, then an output-driven `wait` that holds no compute.
+
+```
+SDMA asset: upload area-7.e57
+  └─ connector "3D scan matching"
+       1. lambdaInvoke  SdmaStartScan ──StartExecution──> scan workflow (name = invocation id)
+       2. wait          polls s3://<OutputBucket>/<invocation id>/summary.json every 60 s
+            on success: derived files  scene.graph.json, issues.json, match.json, review.html, and
+                                       classify.json, or photofirst.json and tags.json, by path
+                        file metadata  scanStatus, scanPath, scanEquipment, scanValves,
+                                       scanInstruments, scanPipes, scanPlantGraph, scanMatched,
+                                       scanCostUsd
+            on _FAILED.json: the invocation fails with the workflow's error
+```
+
+The trigger takes three optional parameters. Left empty, `modelId` and `photoFirstBox` take the
+deployment's `scan` defaults, and `plantGraph` means no match in this run (see
+[Scan and P&ID in one asset](#scan-and-pid-in-one-asset)):
+
+| Parameter | Meaning |
+|---|---|
+| `modelId` | Bedrock model that classifies components. Must be in `digitization.allowedModelIds`. |
+| `plantGraph` | Match in this run against `latest`, a digitization run, or an `s3://` URI in the output bucket. For a drawing digitized by the connector above, the run is the drawing's connector invocation id. Empty: no match here. |
+| `photoFirstBox` | `xmin,ymin,zmin,xmax,ymax,zmax` in the scan's site metres. Takes the [photo-first](SCAN_MATCHING.md#photo-first) path for that area of an E57 scan with panoramas. To work several areas of one scan, run the connector on demand once per area. |
+
+To create it, render the configuration and add it as a second deriver, as in
+[step 3](#3-create-the-connector-in-sdma):
+
+```bash
+AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization scan > pnid-scan-connector.json
+```
+
+Then add it to the permitted connectors of the asset template for your scans. The connector role is
+the same one the drawing connector uses.
+
+- **Size.** `scan.maxScanMb` and `scan.maxScanPoints` apply as they do for S3 uploads. A whole-site
+  E57 export with panoramas can be several GB.
+- **Run time.** A scan can take up to `scan.scanTimeoutMinutes`. The wait allows 24 hours, the
+  workflow's own limit.
+- **The review page.** `review.html` is attached as a derived file, with the sheet images embedded.
+  Download it to review the match; the portal does not render it.
+
+### Scan and P&ID in one asset
+
+Upload the drawing and the scan to the same asset, and a third connector matches them once both
+have a graph, in whichever order they finish:
+
+```
+SDMA asset: area-7.pdf + area-7.e57
+  ├─ "P&ID digitization" ──> plant.graph.json (derived file of area-7.pdf) ─┐
+  ├─ "3D scan matching"  ──> scene.graph.json (derived file of area-7.e57) ─┤ each upload starts
+  └─ "Scan + P&ID - match" <────────────────────────────────────────────────┘ the pair connector
+       lambdaInvoke  SdmaPair: records the graph under s3://<OutputBucket>/sdma-pairs/<asset>/,
+                     and if the asset has the other graph too, matches them
+            matched: match.json, review.html and scan-match-ready.json, next to the file whose
+                     graph came last
+                     asset metadata  scanMatchStatus (PENDING or MATCHED), scanMatched,
+                                     scanPidComponents, scanPidNotObserved, scanSceneUnmatched,
+                                     scanFixes
+            pending: scanMatchStatus PENDING, nothing attached
+```
+
+- **Fan-in.** SDMA cannot wait for two connectors, so `SdmaPair` counts for itself, as the
+  [staged merge](SDMA_STAGES.md#how-the-stages-hand-over) does: the graph attached last starts the
+  match. When both finish within seconds, both runs may match, with the same result.
+- **One plant and one scan per asset.** The newest graph of each kind is used, so re-running
+  either connector matches again against the other's latest graph. Works with the single P&ID
+  connector and with the staged ones (stage 3 also attaches `plant.graph.json`).
+- **Review decisions.** Download `review.html`, decide, and choose "Download fixes.json". Upload
+  that file to the asset: the pair connector keeps the decisions for the asset, matches again with
+  them, and attaches the new `match.json` and `review.html` under the uploaded file. The new page
+  starts from the decisions, so review can go on from there; upload its `fixes.json` in turn, which
+  replaces the earlier one. The decisions also apply when either connector re-runs later.
+  `scanFixes` on the asset counts the decisions applied. Any file whose name contains `fixes` and
+  ends in `.json` counts, so a browser's `fixes (1).json` works too.
+- **Asset attributes.** The asset template must declare the attributes in
+  `cdk/sdma/pair-attributes.json`; a connector may write attributes the template does not allow,
+  and the asset then fails validation the next time it is edited.
+
+- **Review alert.** Every match, including a re-match with uploaded fixes, attaches
+  `scan-match-ready.json`, and the "Scan + P&ID - review alert" notification connector, a publisher
+  on the asset template, tells the
+  project's owners and managers in the portal inbox, for example "Scan match ready for review:
+  area-7. 13 of 17 P&ID components matched; 4 not seen in the scan, 1 scan components not on the
+  P&ID." It triggers on the file because a connector's metadata write raises no asset event, as for
+  the [P&ID review alert](SDMA_STAGES.md#when-a-result-needs-review). It is not named
+  `*.review.json`, so it does not start the P&ID alert too. Later uploads to the asset can repeat
+  earlier alerts (see [SDMA_STAGES.md](SDMA_STAGES.md), item 9).
+
+Render the pair connector and add it as a third deriver, render the alert and add it as a
+notification connector, and permit all of them on the asset template:
+
+```bash
+AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization pair > pnid-pair-connector.json
+AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization pair-alert > pnid-pair-alert.json
+```
+
 ## Cleanup
 
-Remove the connector from the asset templates and delete it in SDMA first. Then, with
+Remove the connectors (drawing, scan, pair and its alert) from the asset templates and delete them in SDMA first. Then, with
 `sdma.enabled` still `true`:
 
 ```bash

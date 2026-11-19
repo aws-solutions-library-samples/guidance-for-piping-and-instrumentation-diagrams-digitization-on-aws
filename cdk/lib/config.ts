@@ -32,8 +32,9 @@ export interface ScanConfig {
   /** Largest scan accepted, in MiB (a cheap check before the session starts). */
   maxScanMb: number;
   /**
-   * Largest scan accepted, in points. Segmentation needs about 350 bytes per point of the
-   * voxel-downsampled cloud, and an AgentCore session has 8 GB.
+   * Largest scan accepted, in points after thinning to the working voxel; files with more than 4x as
+   * many raw points are refused before thinning. 17.6M working points peaked at 3.6 GiB on a real scan,
+   * inside the AgentCore session's 8 GB.
    */
   maxScanPoints: number;
   scanTimeoutMinutes: number;

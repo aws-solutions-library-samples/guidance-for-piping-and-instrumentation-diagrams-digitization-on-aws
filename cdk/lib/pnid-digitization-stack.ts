@@ -26,6 +26,8 @@ export interface PNIDDigitizationStackProps extends cdk.StackProps {
 export class PNIDDigitizationStack extends cdk.Stack {
   /** For the optional SDMA connector stack (lib/sdma-stack.ts). */
   public readonly stateMachine: sfn.IStateMachine;
+  /** The scan-matching workflow, when scan.enabled. */
+  public readonly scanStateMachine?: sfn.IStateMachine;
   public readonly outputBucket: s3.IBucket;
   public readonly runtime: agentcore.IBedrockAgentRuntime;
 
@@ -86,6 +88,7 @@ export class PNIDDigitizationStack extends cdk.Stack {
           + '"key": "<key>"}. Results: scene graph, match report and review page under <execution name>/scan/',
         description: 'How to match a 3D scan against the digitized P&IDs',
       });
+      this.scanStateMachine = scan.stateMachine;
     }
 
     this.stateMachine = orchestration.stateMachine;

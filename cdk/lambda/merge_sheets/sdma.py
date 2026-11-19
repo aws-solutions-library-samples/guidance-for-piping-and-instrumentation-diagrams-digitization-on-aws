@@ -13,7 +13,9 @@ raises no asset event for a connector's metadata write, so the alert cannot trig
 
 Returns plantPrefix and reviewPrefix (always: the connector's siblingDerivedFiles read them, and their
 filters match nothing until there is something to attach), status (PENDING, SUCCEEDED, PARTIAL or
-FAILED), the run's counts, and the review decision (reviewNeeded, reviewReasons).
+FAILED), the run's counts, and the review decision (reviewNeeded, reviewReasons; "none" without
+reasons, never "": SDMA 1.7.0 drops an empty attribute value when the asset is next saved, and then
+rejects that asset version, so the upload that saved it never completes).
 """
 import json
 import re
@@ -45,7 +47,7 @@ def lambda_handler(event, context):
     total = len(manifest["pages"])
     base = f"s3://{OUTPUT_BUCKET}/{run_id}/"
     out = {"plantPrefix": base, "reviewPrefix": f"{base}review/", "sheets": total, "sheetsDone": len(results),
-           "nodes": 0, "edges": 0, "usd": 0.0, "reviewNeeded": False, "reviewReasons": ""}
+           "nodes": 0, "edges": 0, "usd": 0.0, "reviewNeeded": False, "reviewReasons": "none"}
     if len(results) < total:
         index.log.info("run %s: %d/%d sheets done, merge later", run_id, len(results), total)
         return {**out, "status": "PENDING"}
@@ -62,4 +64,4 @@ def lambda_handler(event, context):
                               "summary": f"s3://{OUTPUT_BUCKET}/{run_id}/summary.json"}, indent=2), "application/json")
     return {**out, "status": merged["status"], "nodes": plant.get("nodes", 0), "edges": plant.get("edges", 0),
             "usd": merged["usd"], "reviewNeeded": bool(rev.get("needed")),
-            "reviewReasons": "; ".join(rev.get("reasons") or [])}
+            "reviewReasons": "; ".join(rev.get("reasons") or []) or "none"}

@@ -8,7 +8,8 @@ A scan is one session (unlike a drawing, whose sheets each get their own): segme
 whole cloud in memory, so splitting it would mean splitting the plant.
 
 Payload:
-  {"scanBucket": "...", "scanKey": "scans/area-7.laz", "outputBucket": "...",
+  {"scanBucket": "...", "scanKey": "scans/area-7.laz", "fileName": "<optional; the name, with its extension,
+   when the key has none, as in SDMA's content store>", "outputBucket": "...",
    "outputPrefix": "<exec>/scan/", "scanId": "area-7",
    "config": {"modelId": ..., "voxel": 0.01, "classify": true, "workers": 6,
               "plantGraph": "s3://bucket/key" | null,
@@ -32,7 +33,7 @@ from bedrock_agentcore.runtime import BedrockAgentCoreApp
 
 from pidtwin.digitize.artifacts import S3Sink
 from pidtwin.scan.cloud import SUFFIXES, point_count
-from pidtwin.scan.job import load_graph, process_scan
+from pidtwin.scan.job import RAW_PER_WORKING, load_graph, process_scan
 from pidtwin.solution import get_client
 
 log = logging.getLogger("scanner")
@@ -47,9 +48,9 @@ OUTPUT_BUCKET = os.environ.get("OUTPUT_BUCKET")
 # the input bucket, plus the SDMA content bucket when the connector is deployed
 SOURCE_BUCKETS = set(json.loads(os.environ.get("SOURCE_BUCKETS") or "[]"))
 MAX_BYTES = int(os.environ.get("MAX_SCAN_MB", "2048")) * 1024 ** 2
-# segmentation holds the working cloud, its neighbour graph and per-point geometry at once: about
-# 350 bytes per point of the voxel-downsampled cloud. The session has 8 GB (the AgentCore default;
-# CloudFormation does not expose resource configurations yet), so refuse what will not fit.
+# points after thinning to the working voxel; the job also refuses more than 4x as many raw points
+# (pidtwin.scan.job.RAW_PER_WORKING). 17.6M working points peaked at 3.6 GiB on a real scan, inside the
+# session's 8 GB (the AgentCore default; CloudFormation does not expose resource configurations yet).
 MAX_POINTS = int(os.environ.get("MAX_SCAN_POINTS", "20000000"))
 
 
@@ -61,6 +62,18 @@ def _plant_graph(uri):
     if u.scheme != "s3" or (OUTPUT_BUCKET and u.netloc != OUTPUT_BUCKET):
         raise ValueError(f"config.plantGraph must be an s3:// URI in {OUTPUT_BUCKET}, got {uri!r}")
     return load_graph(s3.get_object(Bucket=u.netloc, Key=u.path.lstrip("/"))["Body"].read())
+
+
+def _sheet_image(uri):
+    """A sheet image of the plant graph, embedded in review.html; only from the output bucket."""
+    u = urlparse(uri)
+    if u.scheme != "s3" or (OUTPUT_BUCKET and u.netloc != OUTPUT_BUCKET):
+        return None
+    try:
+        return s3.get_object(Bucket=u.netloc, Key=u.path.lstrip("/"))["Body"].read()
+    except Exception:  # a missing image only costs the page its crops
+        log.warning("sheet image %s could not be read", uri, exc_info=True)
+        return None
 
 
 def process(payload):
@@ -81,9 +94,9 @@ def process(payload):
         raise ValueError(f"scan bucket {bucket} is not one of the pipeline's source buckets")
     if OUTPUT_BUCKET and out_bucket != OUTPUT_BUCKET:
         raise ValueError(f"output bucket {out_bucket} is not the pipeline's output bucket")
-    suffix = Path(key).suffix.lower()
+    suffix = Path(payload.get("fileName") or key).suffix.lower()
     if suffix not in SUFFIXES:
-        raise ValueError(f"{key}: unsupported point cloud format {suffix!r}; use {', '.join(SUFFIXES)}")
+        raise ValueError(f"{payload.get('fileName') or key}: unsupported point cloud format {suffix!r}; use {', '.join(SUFFIXES)}")
     head = s3.head_object(Bucket=bucket, Key=key)
     if head["ContentLength"] > MAX_BYTES:
         raise ValueError(f"{key} is {head['ContentLength'] / 1024 ** 3:.1f} GiB; the limit is "
@@ -94,20 +107,24 @@ def process(payload):
         local = Path(d) / f"scan{suffix}"
         s3.download_file(bucket, key, str(local))
         n = point_count(local)
-        # photo-first reads only its area, and checks that area's points itself
-        if n and n > MAX_POINTS and not (photo_first and suffix == ".e57"):
-            raise ValueError(f"{key} has {n:,} points; this session can segment about {MAX_POINTS:,}. "
-                             "Split the scan by area, or raise scan.maxScanPoints once the session has "
-                             "more memory.")
+        # a cheap first guard on the file's raw points; the job checks the thinned cloud (or the
+        # photo-first area) itself
+        if n and n > MAX_POINTS * RAW_PER_WORKING and not (photo_first and suffix == ".e57"):
+            raise ValueError(f"{key} has {n:,} points to read; this session handles about "
+                             f"{MAX_POINTS * RAW_PER_WORKING:,}. Split the scan by area, or raise "
+                             "scan.maxScanPoints once the session has more memory.")
         log.info("scan %s: %.1f MiB, %s points, model %s, plant graph %s", payload.get("scanId"),
                  head["ContentLength"] / 1024 ** 2, f"{n:,}" if n else "unknown", model_id,
                  cfg.get("plantGraph") or "none")
         result = process_scan(local, S3Sink(out_bucket, payload["outputPrefix"], s3), model_id=model_id,
                               plant_graph=plant, voxel=cfg.get("voxel", 0.01), classify=classify,
                               workers=cfg.get("workers", 6), photo_first=pf if photo_first else None,
-                              max_points=MAX_POINTS, logger=log.info)
+                              max_points=MAX_POINTS, load_image=_sheet_image, logger=log.info)
+    # matched and plantGraph are always set, so the SDMA connector can map them (match is null without a plant
+    # graph); "none", not "": SDMA 1.7.0 drops empty attribute values on the next save, then rejects that version
     return {**result, "status": "SUCCEEDED", "scanId": payload.get("scanId"),
-            "outputPrefix": payload["outputPrefix"], "scanKey": key}
+            "outputPrefix": payload["outputPrefix"], "scanKey": key,
+            "plantGraph": cfg.get("plantGraph") or "none", "matched": (result.get("match") or {}).get("matched", 0)}
 
 
 def _heartbeat(token, stop):

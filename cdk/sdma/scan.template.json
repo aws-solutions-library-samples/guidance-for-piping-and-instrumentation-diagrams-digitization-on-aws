@@ -1,0 +1,86 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "3D scan matching",
+  "description": "Segments uploaded point clouds (LAS, LAZ, PLY or E57) into a scene graph with the Guidance for P&ID Digitization on AWS, matches it against a digitized plant graph, and attaches the scene graph, rule violations, match report and review page as derived files.",
+  "securityConfig": {
+    "type": "AssumeRole",
+    "assumeRoleArn": "{{SdmaConnectorRoleArn}}"
+  },
+  "lambdaConfig": {
+    "region": "{{Region}}",
+    "functionArn": "{{SdmaStartScanFunctionArn}}"
+  },
+  "fieldMappings": [
+    { "source": "parameters.connectorInvocationId", "target": "runId" },
+    { "source": "file.s3Uri", "target": "s3Uri" },
+    { "source": "file.path", "target": "path" },
+    { "source": "parameters.modelId", "target": "modelId" },
+    { "source": "parameters.plantGraph", "target": "plantGraph" },
+    { "source": "parameters.photoFirstBox", "target": "photoFirstBox" }
+  ],
+  "failurePolicy": {
+    "maxFailures": 5,
+    "windowMinutes": 10,
+    "onExceeded": "disable"
+  },
+  "triggers": [
+    {
+      "description": "Segment and match each uploaded point cloud, wait for the workflow, and ingest its results.",
+      "resources": ["file"],
+      "events": ["upload", "update", "onDemand"],
+      "filter": { "fileNameRegex": "(?i).*\\.(las|laz|ply|e57)$" },
+      "parameterDefinitions": {
+        "modelId": {
+          "type": "string",
+          "description": "Bedrock model that classifies the scan's components; empty for the deployment default. Must be in digitization.allowedModelIds."
+        },
+        "plantGraph": {
+          "type": "string",
+          "description": "Plant graph to match against here: latest, the invocation id of a P&ID digitization run, or an s3:// URI in the output bucket. Empty: no match here; the Scan + P&ID connector matches the scan to the P&ID in the same asset."
+        },
+        "photoFirstBox": {
+          "type": "string",
+          "description": "xmin,ymin,zmin,xmax,ymax,zmax in the scan's site metres: work this area of an E57 scan with panoramas from its photos. Empty for the deployment default."
+        }
+      },
+      "steps": [
+        {
+          "stepType": "lambdaInvoke",
+          "description": "Start the scan-matching workflow for this file.",
+          "payload": { "fields": ["runId", "s3Uri", "path", "modelId", "plantGraph", "photoFirstBox"] }
+        },
+        {
+          "stepType": "wait",
+          "description": "Wait for the scene graph and match, then ingest the results.",
+          "wait": {
+            "timeoutSeconds": 86400,
+            "poll": { "type": "output", "intervalSeconds": 60 },
+            "failure": { "uri": "s3://{{OutputBucketName}}/${parameters.connectorInvocationId}/_FAILED.json" }
+          },
+          "output": {
+            "metadataAttributes": {
+              "uri": "s3://{{OutputBucketName}}/${parameters.connectorInvocationId}/summary.json",
+              "fieldMappings": [
+                { "source": "status", "target": "file.metadataAttributes.scanStatus" },
+                { "source": "path", "target": "file.metadataAttributes.scanPath" },
+                { "source": "counts.equipment", "target": "file.metadataAttributes.scanEquipment:number" },
+                { "source": "counts.valve", "target": "file.metadataAttributes.scanValves:number" },
+                { "source": "counts.instrument", "target": "file.metadataAttributes.scanInstruments:number" },
+                { "source": "counts.pipe", "target": "file.metadataAttributes.scanPipes:number" },
+                { "source": "plantGraph", "target": "file.metadataAttributes.scanPlantGraph" },
+                { "source": "matched", "target": "file.metadataAttributes.scanMatched:number" },
+                { "source": "usd", "target": "file.metadataAttributes.scanCostUsd:number" }
+              ]
+            },
+            "derivedFiles": [
+              {
+                "uri": "s3://{{OutputBucketName}}/${parameters.connectorInvocationId}/scan/",
+                "filter": { "fileNameRegex": "(scene\\.graph|issues|match|classify|photofirst|tags)\\.json$|review\\.html$" }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

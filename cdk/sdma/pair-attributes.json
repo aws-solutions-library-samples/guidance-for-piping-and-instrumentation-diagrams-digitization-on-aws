@@ -1,0 +1,8 @@
+[
+  {"name": "scanMatchStatus", "type": "string", "value": {"enum": ["PENDING", "MATCHED"]}, "options": {"displayName": "Scan match status", "order": 200}},
+  {"name": "scanMatched", "type": "number", "options": {"displayName": "P&ID components matched in the scan", "order": 201}},
+  {"name": "scanPidComponents", "type": "number", "options": {"displayName": "P&ID components", "order": 202}},
+  {"name": "scanPidNotObserved", "type": "number", "options": {"displayName": "P&ID components not seen in the scan", "order": 203}},
+  {"name": "scanSceneUnmatched", "type": "number", "options": {"displayName": "Scan components not on the P&ID", "order": 204}},
+  {"name": "scanFixes", "type": "number", "options": {"displayName": "Review decisions applied to the match", "order": 205}}
+]

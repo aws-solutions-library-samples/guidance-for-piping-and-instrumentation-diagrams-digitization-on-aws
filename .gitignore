@@ -8,3 +8,5 @@ __pycache__/
 # Working files (diagram source, Office lock files)
 guidance-docs/
 ~$*
+
+.vscode/

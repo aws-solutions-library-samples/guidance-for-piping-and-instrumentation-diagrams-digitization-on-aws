@@ -138,7 +138,7 @@ yourself at a controlled rate, or to raise your Bedrock quotas first.
 ### `sdma`: Spatial Data Management on AWS connector
 
 Off by default. When `enabled` is `true`, `cdk deploy --all` also deploys a `<stack>-Sdma` stack,
-and the workflow can read drawings from SDMA's content bucket. See
+and the workflows can read drawings, and with `scan.enabled` also scans, from SDMA's content bucket. See
 [SDMA connector](SDMA_CONNECTOR.md) for where to find each value.
 
 | Key | Meaning |

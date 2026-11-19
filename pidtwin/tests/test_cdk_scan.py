@@ -6,6 +6,7 @@ Needs the CDK dependencies: cd cdk && npm ci. Skipped when they are missing.
 Run: python -m unittest discover tests
 """
 import json
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -42,6 +43,68 @@ def synth(scan_config):
     if r.returncode != 0:
         raise AssertionError(r.stderr[-4000:])
     return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def synth_sdma(scan_enabled):
+    """Template of the SDMA connector stack, with the scan side on or off."""
+    script = (
+        "const cdk = require('aws-cdk-lib');"
+        "const { Template } = require('aws-cdk-lib/assertions');"
+        "const { loadConfig, validateConfig } = require('./lib/config');"
+        "const { PNIDNetworkStack } = require('./lib/network-stack');"
+        "const { PNIDDigitizationStack } = require('./lib/pnid-digitization-stack');"
+        "const { PNIDSdmaStack } = require('./lib/sdma-stack');"
+        "const config = loadConfig();"
+        f"config.scan = {{ ...config.scan, enabled: {json.dumps(scan_enabled)} }};"
+        "config.sdma = { enabled: true, contentBucketName: 'sdma-content', contentBucketKmsKeyArn: '',"
+        " trustedRoleArns: ['arn:aws:iam::111111111111:role/sdma-invoke'] };"
+        "validateConfig(config);"
+        "const app = new cdk.App();"
+        "const env = { account: '111111111111', region: 'us-east-1' };"
+        f"const net = new PNIDNetworkStack(app, '{STACK}-Network', config, {{ env }});"
+        f"const d = new PNIDDigitizationStack(app, '{STACK}', {{ env, config, networking: net.networking }});"
+        f"const s = new PNIDSdmaStack(app, '{STACK}-Sdma', {{ env, config, networking: net.networking,"
+        " stateMachine: d.stateMachine, scanStateMachine: d.scanStateMachine, outputBucket: d.outputBucket,"
+        " runtime: d.runtime });"
+        "console.log(JSON.stringify(Template.fromStack(s).toJSON()));"
+    )
+    r = subprocess.run([str(TS_NODE), "-T", "-e", script], cwd=CDK, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError(r.stderr[-4000:])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@unittest.skipUnless(TS_NODE.exists(), "needs cd cdk && npm ci")
+class ScanConnector(unittest.TestCase):
+    """The SDMA scan connector (cdk/sdma/scan.template.json): one bridge function, only with scan.enabled."""
+
+    def bridges(self, template):
+        return {k: v for k, v in template["Resources"].items()
+                if k.startswith("SdmaStartScan") and v["Type"] == "AWS::Lambda::Function"}
+
+    def test_scan_bridge_starts_the_scan_workflow_and_the_connector_role_may_invoke_it(self):
+        on = synth_sdma(True)
+        (bridge,) = self.bridges(on).values()
+        env = bridge["Properties"]["Environment"]["Variables"]
+        self.assertEqual(env["CONTENT_BUCKET"], "sdma-content")
+        self.assertIn("Scan", json.dumps(env["STATE_MACHINE_ARN"]))  # the scan workflow, not the drawing one
+        self.assertIn("SdmaStartScanFunctionArn", on["Outputs"])
+        for name in ("scan", "pair"):
+            placeholders = set(re.findall(r"\{\{(\w+)\}\}", (CDK / "sdma" / f"{name}.template.json").read_text()))
+            self.assertLessEqual(placeholders - {"Region"}, set(on["Outputs"]), name)
+        (pair,) = [v for k, v in on["Resources"].items()
+                   if k.startswith("SdmaPair") and v["Type"] == "AWS::Lambda::Function"]
+        self.assertEqual(pair["Properties"]["Environment"]["Variables"]["CONTENT_BUCKET"], "sdma-content")
+        role_policies = [v for k, v in on["Resources"].items()
+                         if k.startswith("ConnectorRole") and v["Type"] == "AWS::IAM::Policy"]
+        self.assertIn("SdmaStartScan", json.dumps(role_policies))
+        self.assertIn("SdmaPair", json.dumps(role_policies))
+
+    def test_no_scan_bridge_without_the_scan_side(self):
+        off = synth_sdma(False)
+        self.assertEqual(self.bridges(off), {})
+        self.assertNotIn("SdmaStartScanFunctionArn", off["Outputs"])
+        self.assertNotIn("SdmaPairFunctionArn", off["Outputs"])
 
 
 @unittest.skipUnless(TS_NODE.exists(), "needs cd cdk && npm ci")

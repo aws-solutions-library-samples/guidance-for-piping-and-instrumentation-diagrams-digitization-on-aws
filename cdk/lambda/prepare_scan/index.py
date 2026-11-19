@@ -155,7 +155,8 @@ def lambda_handler(event, context):
                            "bytes": meta["ContentLength"],
                            **({"fileName": name} if event.get("fileName") else {})},
                 "config": cfg,
-                "scan": {"scanId": sid, "scanBucket": bucket, "scanKey": key,
+                # fileName carries the extension the agent reads the cloud by: SDMA's keys have none
+                "scan": {"scanId": sid, "scanBucket": bucket, "scanKey": key, "fileName": name,
                          "outputPrefix": f"{prefix}scan/"}}
     s3.put_object(Bucket=OUTPUT_BUCKET, Key=f"{prefix}input.json", Body=json.dumps(manifest, indent=2),
                   ContentType="application/json")

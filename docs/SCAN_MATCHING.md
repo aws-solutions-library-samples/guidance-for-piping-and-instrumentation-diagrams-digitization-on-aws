@@ -134,7 +134,7 @@ per-run ones under `config`.
 | `workers` | `6` | Parallel classification calls per scan. |
 | `plantGraph` | `"latest"` | Which P&ID side to match against: `"latest"` (most recent `plant.graph.json` in the output bucket), a digitization execution name, an `s3://` URI, or `null` for no matching. |
 | `maxScanMb` | `2048` | Largest scan file accepted. |
-| `maxScanPoints` | `20000000` | Largest scan accepted, in points. Segmentation needs about 350 bytes per point of the downsampled cloud, and an AgentCore session has 8 GB. |
+| `maxScanPoints` | `20000000` | Largest scan accepted, in points after thinning to `voxel` (a 4 mm scan keeps about a quarter of its points at 1 cm). Files with more than 4× as many raw points are refused before thinning. On a real scan, 17.6M working points peaked at 3.6 GiB of the session's 8 GB; time is the tighter limit (about 36 min locally for that area). |
 | `scanTimeoutMinutes` | `120` | Upper bound on one scan. |
 | `uploadTrigger` | `{"enabled": true, "prefix": "scans/"}` | Start a run when a point cloud is uploaded under this prefix. It must differ from `orchestration.uploadTrigger.prefix`, or one upload would start both workflows. |
 | `photoFirst.enabled` | `false` | Take the [photo-first](#photo-first) path for E57 files with panoramas. Other files, and E57 files without panoramas, still take the geometry path; the run's summary says so. |
@@ -179,6 +179,9 @@ aws stepfunctions start-execution \
 One file can serve several areas: start one execution per area. Each reads only its own area's
 points.
 
+Scans kept in Spatial Data Management on AWS can be matched without copying them: see the
+[scan connector](SDMA_CONNECTOR.md#scan-connector).
+
 One scan is one AgentCore session, unlike a drawing whose sheets each get their own: segmentation
 holds the whole cloud in memory, so splitting it would mean splitting the plant. The session reads
 the scan straight from the input bucket (the file is never copied), heartbeats while it works, and
@@ -220,13 +223,19 @@ output prefix does not wait for a timeout.
   other does not have, in either direction.
 - **`ambiguous`** — a match accepted without a clear margin over the runner-up.
 
-Download `scan/review.html` next to the sheet images and open it in a browser. Each row shows the
-P&ID item cropped from its sheet and the scan item's attributes; the buttons record decisions, and
-"Download fixes.json" saves them. Re-run the match with those corrections:
+Download `scan/review.html` and open it in a browser; the sheet images are embedded in it. Each row
+shows the P&ID item cropped from its sheet and the scan item's attributes; the buttons record
+decisions, and "Download fixes.json" saves them: pairs to force (`match`) or rule out (`forbid`),
+scan items not on the P&ID (`extra`), and P&ID items not in the scan (`missing`). Re-run the match
+with those corrections:
 
 ```bash
 pidtwin match scene.graph.json plant.graph.json -o match.json --fixes fixes.json
+pidtwin review match.json scene.graph.json plant.graph.json -o review.html --fixes fixes.json
 ```
+
+In SDMA, upload `fixes.json` to the asset instead (see
+[Scan and P&ID in one asset](SDMA_CONNECTOR.md#scan-and-pid-in-one-asset)).
 
 ## Accuracy
 
