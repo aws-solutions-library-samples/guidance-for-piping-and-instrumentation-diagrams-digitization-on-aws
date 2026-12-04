@@ -50,11 +50,11 @@
             },
             "siblingDerivedFiles": [
               {
-                "uri": "${response.exportPrefix}",
+                "uri": "s3://{{OutputBucketName}}/sdma-sheets/${parameters.connectorInvocationId}/",
                 "filter": { "fileNameRegex": ".*\\.(graph\\.json|dexpi\\.xml|issues\\.json|result\\.json)$" }
               },
               {
-                "uri": "${response.exportPrefix}",
+                "uri": "s3://{{OutputBucketName}}/sdma-sheets/${parameters.connectorInvocationId}/",
                 "filter": { "fileNameRegex": ".*\\.overlay\\.png$" },
                 "preview": true
               }

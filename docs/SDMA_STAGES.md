@@ -3,7 +3,8 @@
 This prototype runs each step of the digitization as its own SDMA connector. It is an alternative
 to the single connector in [SDMA_CONNECTOR.md](SDMA_CONNECTOR.md), which hands the whole run to
 Step Functions. It ran end to end on SDMA 1.7.0 with a two-sheet PDF: two pages, two sheets
-digitized in parallel, one plant graph of 62 nodes and 67 edges, for $0.45.
+digitized in parallel, one plant graph of 62 nodes and 67 edges, for $0.45. It needs SDMA 1.8.0
+or later (item 4 below), where it ran end to end with a one-sheet drawing.
 
 ## The three connectors
 
@@ -61,9 +62,10 @@ a single version, they are also classed as `create`, not `update`.
   sheets finish within seconds, both runs may merge. The result is the same, and SDMA keeps one
   current set of plant files.
 
-## SDMA 1.7.0 behaviour this design works around
+## SDMA behaviour this design works around
 
-Each of these was found in SDMA's connector code and confirmed on the test deployment.
+Each of these was found in SDMA's connector code and confirmed on the test deployment, on 1.7.0
+unless noted.
 
 1. **No fan-out over derived files.** `applyTo` with `resource: derivedFile` iterates nothing,
    because the asset's derived-file list is never populated for the trigger. Pages therefore chain
@@ -74,9 +76,12 @@ Each of these was found in SDMA's connector code and confirmed on the test deplo
 3. **Stale metadata.** SDMA caches an asset's metadata document for 10 seconds per container. Stage 2
    starts within that window, so it cannot read metadata that stage 1 just wrote. This is why the
    run is found through the page-hash index.
-4. **Unresolved sibling URIs.** In an output-driven `wait`, `${...}` is resolved in the URIs of
-   `metadataAttributes`, `derivedFiles`, `files` and `assets`, but not of `siblingDerivedFiles`.
-   Stage 2 therefore reads the prefix from the result document as `${response.exportPrefix}`.
+4. **Sibling URIs in a wait.** In 1.7.0, `${...}` in the `siblingDerivedFiles` URIs of an
+   output-driven `wait` was not resolved, and stage 2 read the prefix from the result document as
+   `${response.exportPrefix}`. 1.8.0 resolves them, but before it reads the result document and
+   only against the resource, `parameters` and `$temp`, so `${response.*}` fails there and the
+   wait never completes. Stage 2 therefore names its output folder with
+   `${parameters.connectorInvocationId}`, which needs 1.8.0.
 5. **Nested derived files are shown as outdated.** The portal groups derived files only under
    first-class files. Output attached beneath a derived file appears under "Outdated derived
    files", so every stage attaches its output next to its trigger file (`siblingDerivedFiles`).
