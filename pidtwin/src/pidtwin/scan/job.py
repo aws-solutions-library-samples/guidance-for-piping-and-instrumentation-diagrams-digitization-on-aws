@@ -4,17 +4,26 @@ with a LocalSink.
 
 Two paths, picked by the input:
   geometry     any LAS/LAZ/PLY/E57: segment.py fits the whole cloud, classify.py names the leftover
-               components from point renders (segment -> classify).
+               components from point renders (segment -> classify). With a point segmentation model
+               (model.py) and items "model", the pipes come from primitive fitting, as in photo-first,
+               and the items from the model; with "both", the model's items that segment -> classify
+               confirms.
   photo-first  an E57 exported with its panoramas, when config photoFirst is enabled: one area (a box)
                of the scan, with items found in the photos and joined up by the fitted pipes, and tags
-               read from the photos (photofirst.py). Asked for on a file without panoramas, the job
-               runs the geometry path and says so in the summary.
+               read from the photos (photofirst.py), or from a model by items, as above. Asked for on a
+               file without panoramas, the job runs the geometry path and says so in the summary.
 
 Artifacts written to the sink:
   scene.graph.json   scene graph (source "scene"): components, pipes, positions in metres
   scene.points.npz   working points (indices into the cloud) and the node id of each (geometry)
+  <name>.classified.laz
+                     the whole scan, each point with its LAS class and item number (findings.py,
+                     point_classes), for the Spatial Data Portal's point cloud viewer (geometry)
   issues.json        graph rule violations in the scene graph
+  findings.geojson   the scene graph (and the match, when there is one) for the Spatial Data Portal's
+                     point cloud viewer, which draws it when the scan's EPSG code is known (findings.py)
   classify.json      per-component model answers, token usage and cost (geometry, when classify ran)
+  model.labels.npz   the point segmentation model's working points, labels and classes (with a model)
   photofirst.json    the photo-first report: items, attachments, tags, costs (photo-first)
   boxes.json         the boxed views the items came from (photo-first)
   tags.json          tag readings placed in 3D and their verification (photo-first, with tagSurvey)
@@ -30,7 +39,8 @@ import numpy as np
 
 from ..graph.schema import Graph
 from ..graph.validate import summary, validate
-from .cloud import point_count, read_cloud, voxel_indices
+from .cloud import crs_vlrs, epsg as cloud_epsg, point_count, read_cloud, voxel_indices, write_las
+from .findings import add_geometry, geojson, point_classes
 from .segment import segment
 
 USAGE_KEYS = ("inputTokens", "outputTokens", "cacheWriteInputTokens", "cacheReadInputTokens")
@@ -55,7 +65,7 @@ def _check_points(n, max_points, what, raw=False):
                          "Use a smaller area, or raise scan.maxScanPoints once the session has more memory.")
 
 
-def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger):
+def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger, name):
     t0 = time.time()
     _check_points(point_count(cloud_path), max_points, Path(cloud_path).name, raw=True)
     cloud = read_cloud(cloud_path)
@@ -63,6 +73,7 @@ def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, 
     logger(f"read {n_points:,} points from {Path(cloud_path).name}")
     _check_points(len(voxel_indices(cloud["xyz"], voxel)), max_points, Path(cloud_path).name)
     g, info = segment(cloud["xyz"], voxel=voxel)
+    add_geometry(g, cloud["xyz"][info["index"]], info["labels"])
     seconds = {"segment": round(time.time() - t0)}
     logger(f"segmented in {seconds['segment']} s: {len(g.nodes)} nodes, {len(g.edges)} edges")
 
@@ -81,7 +92,15 @@ def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, 
         usd = cost(model_id, usage)
         sink.save("classify.json", {nid: {k: v for k, v in r.items() if k != "text"} for nid, r in results.items()})
         seconds["classify"] = round(time.time() - t)
-    del cloud
+    # after classify, so the classes are the final categories
+    t = time.time()
+    classes, items = point_classes(g, cloud["xyz"], info["index"], info["labels"], voxel)
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "classified.laz"
+        write_las(out, cloud["xyz"], cloud.get("rgb"), cloud.get("intensity"), classes, items, crs_vlrs(cloud_path))
+        sink.save(f"{name}.classified.laz", out.read_bytes())
+    seconds["classified"] = round(time.time() - t)
+    del cloud, classes, items
     buf = io.BytesIO()
     np.savez_compressed(buf, index=info["index"], labels=info["labels"].astype(str))
     sink.save("scene.points.npz", buf.getvalue())
@@ -89,7 +108,63 @@ def _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, 
                "model_id": model_id if classify else None, "seconds": seconds}
 
 
-def _photo_first(e57, sink, pf, max_points, logger):
+def _model_geometry(cloud_path, sink, model, mode, own, max_points, logger, name):
+    """The geometry path with a point segmentation model: pipes from primitive fitting (as photo-first,
+    at the model's voxel), items from the model, or the model's items that own (the pipeline's items,
+    model.own_items) confirms. Writes the classified copy with the model's classes."""
+    from .cloud import load_cloud, voxel_downsample
+    from .graph import build_scene
+    from .findings import UNCLASSIFIED
+    from .model import combine, drop_non_pipes, items as model_items, las_codes
+    from .photofirst import attach_items
+    from .primitives import segment as fit_primitives
+    t0 = time.time()
+    _check_points(point_count(cloud_path), max_points, Path(cloud_path).name, raw=True)
+    cloud = load_cloud(cloud_path)
+    work, inv = voxel_downsample(cloud, model.voxel, return_inverse=True)
+    _check_points(len(work), max_points, Path(cloud_path).name)
+    logger(f"read {len(cloud):,} points, {len(work):,} at the model's {model.voxel} m voxel")
+    label, classes = model(work)
+    seconds = {"model": round(time.time() - t0)}
+    found = model_items(work.xyz, label, classes)
+    t = time.time()
+    seg = fit_primitives(work, cylinder_kw={"trials": 20000})
+    g = build_scene(seg, cloud=work)
+    # before the items attach, so pipe ends left inside an equipment box are absorbed by it
+    not_pipe = drop_non_pipes(g, seg.label, work.xyz, label, classes)
+    chosen = combine(own, found, mode)
+    attached = attach_items(g, chosen)
+    seconds["segment"] = round(time.time() - t)
+    logger(f"model: {len(found)} items, {len(chosen)} kept ({mode}); {len(not_pipe)} fitted cylinders are not pipe "
+           f"to the model; scene: {len(g.nodes)} nodes")
+    # each working point's node: the item it is in, else nothing; boxes and pipe ends from those points
+    node_of = np.full(len(work), "", dtype=object)
+    for it in chosen:
+        if it.get("node"):
+            node_of[it["index"]] = it["node"]
+    add_geometry(g, work.xyz, node_of)
+    number = {n.id: i + 1 for i, n in enumerate(g.nodes)}
+    item = np.array([number.get(n, 0) for n in node_of], np.uint16)
+    codes = las_codes(classes)
+    cls = np.where(label >= 0, codes[np.clip(label, 0, None)], UNCLASSIFIED).astype(np.uint8)
+    buf = io.BytesIO()
+    np.savez_compressed(buf, xyz=work.xyz, label=label.astype(np.int16), classes=np.array(classes))
+    sink.save("model.labels.npz", buf.getvalue())
+    t = time.time()
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "classified.laz"
+        write_las(out, cloud.xyz, cloud.rgb, cloud.intensity, cls[inv], item[inv], crs_vlrs(cloud_path))
+        sink.save(f"{name}.classified.laz", out.read_bytes())
+    seconds["classified"] = round(time.time() - t)
+    counts = {c: sum(i["class"] == c for i in found) for c in ("pump", "vessel", "valve", "instrument", "gauge")}
+    return g, {"points": len(cloud), "working_points": len(work), "usage": None, "usd": 0.0, "model_id": None,
+               "model": {"endpoint": getattr(model, "name", "model"), "classes": classes, "items": counts,
+                         "kept": len(chosen), "attached": len(attached),
+                         "not_pipe": {c: sum(k == c for _, k in not_pipe) for c in sorted({k for _, k in not_pipe})}},
+               "seconds": seconds}
+
+
+def _photo_first(e57, sink, pf, max_points, logger, model=None, mode="pipeline"):
     """One area of an E57 scan with panoramas: pipes from the points, items and tags from the photos."""
     import json
     from scipy.spatial import cKDTree
@@ -139,7 +214,13 @@ def _photo_first(e57, sink, pf, max_points, logger):
             sink.save("tags.json", json.dumps({"tags": tags, "unplaced": unplaced}, indent=2, default=str))
             seconds["tags"] = round(time.time() - t)
         t = time.time()
+        found = None
+        if mode != "pipeline":                        # the model's items for the area, at its voxel
+            from .model import items as model_items
+            mwork = voxel_downsample(work, model.voxel) if model.voxel > pf["voxel"] else work
+            found = model_items(mwork.xyz, *model(mwork))
         g, rep = run_area(scene, e57, cloud, (lo, hi), d / "area", tags=tags, survey=survey_rep,
+                          model_items=found, items_mode=mode,
                           model=pf["boxModelId"], photo_check=pf["photoCheck"] and bool(tags), log=logger)
         seconds["photos"] = round(time.time() - t)
         costs.update(rep["costs"])
@@ -153,14 +234,27 @@ def _photo_first(e57, sink, pf, max_points, logger):
 
 
 def process_scan(cloud_path, sink, model_id=None, plant_graph=None, voxel=0.01, classify=True, workers=6,
-                 photo_first=None, max_points=None, load_image=None, logger=print):
+                 photo_first=None, max_points=None, load_image=None, epsg=None, name=None, model=None, items=None,
+                 logger=print):
     """cloud_path: local LAS/LAZ/PLY/E57 file. plant_graph: Graph to match against, or None.
     photo_first: the photoFirst config ({"enabled", "box", "boxModelId", ...}, see PHOTO_FIRST), or
     None. max_points: refuse a cloud (or a photo-first area) with more working points than this
     after thinning to the voxel, or more than RAW_PER_WORKING times as many raw points.
     load_image: uri -> bytes or None, embeds the plant graph's s3:// sheet images in review.html.
+    epsg: EPSG code of the scan's coordinates when the file declares none (it wins otherwise); with
+    neither, findings.geojson has no coordinate system. name: the scan's file name, which names the
+    classified copy (<stem>.classified.laz); defaults to cloud_path's. model: a point segmentation
+    model, a callable Cloud -> (label, classes) with a voxel attribute (model.AsyncEndpoint), or None.
+    items: whose items the scene graph takes (model.ITEMS_MODES): "pipeline", "model" or "both";
+    None means "model" with a model, else "pipeline".
     Returns a small summary (path, counts, issues, match summary, usage, cost) for the orchestrator."""
     t0 = time.time()
+    from .model import ITEMS_MODES, own_items
+    mode = items or ("model" if model is not None else "pipeline")
+    if mode not in ITEMS_MODES:
+        raise ValueError(f"items must be one of {', '.join(ITEMS_MODES)}, not {mode!r}")
+    if mode != "pipeline" and model is None:
+        raise ValueError(f"items {mode!r} needs a point segmentation model (scan.model)")
     path, note = "geometry", None
     pf = {**PHOTO_FIRST, **(photo_first or {})}
     if pf["enabled"]:
@@ -174,17 +268,29 @@ def process_scan(cloud_path, sink, model_id=None, plant_graph=None, voxel=0.01, 
                 note = "the E57 file has no panoramas, which photo-first needs; ran the geometry path"
     if note:
         logger(note)
+    stem = Path(name or cloud_path).stem
     if path == "photo-first":
-        g, out = _photo_first(cloud_path, sink, pf, max_points, logger)
+        g, out = _photo_first(cloud_path, sink, pf, max_points, logger, model=model, mode=mode)
+    elif mode == "pipeline":
+        g, out = _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger, stem)
     else:
-        g, out = _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger)
+        own, own_out = [], None
+        if mode == "both":                                  # the pipeline's items, to confirm the model's
+            g_own, own_out = _geometry(cloud_path, sink, model_id, voxel, classify, workers, max_points, logger, stem)
+            own = own_items(g_own)
+        g, out = _model_geometry(cloud_path, sink, model, mode, own, max_points, logger, stem)
+        if own_out:
+            out.update(usage=own_out["usage"], usd=own_out["usd"], model_id=own_out["model_id"])
+            out["seconds"] = {**{f"pipeline_{k}": v for k, v in own_out["seconds"].items()}, **out["seconds"]}
+    out["items"] = mode
     seconds = out.pop("seconds")
 
+    g.epsg = cloud_epsg(cloud_path) or epsg
     issues = validate(g)
     sink.save("scene.graph.json", g.model_dump_json(indent=2, exclude_none=True))
     sink.save("issues.json", [i.model_dump() for i in issues])
 
-    match_summary = None
+    match_summary, rep = None, None
     if plant_graph is not None:
         from ..match.matcher import match
         from ..match.review import build_page
@@ -196,11 +302,15 @@ def process_scan(cloud_path, sink, model_id=None, plant_graph=None, voxel=0.01, 
                                                 load_image=load_image).read_bytes())
         match_summary = rep["summary"]
         seconds["match"] = round(time.time() - t)
+    sink.save("findings.geojson", geojson(g, rep))
+    if not g.epsg:
+        logger("findings.geojson has no coordinate system: the scan declares no EPSG code, and the run names none")
 
     counts = {c: sum(n.category == c for n in g.nodes)
               for c in ("equipment", "valve", "instrument", "fitting", "tee", "pipe", "end")}
     return {"path": path, **({"note": note} if note else {}), **out, "counts": counts,
             "tags": sorted(n.tag for n in g.nodes if n.tag), "issues": summary(issues), "match": match_summary,
+            "epsg": g.epsg,
             "seconds": {**seconds, "total": round(time.time() - t0)}}
 
 

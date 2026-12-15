@@ -72,9 +72,13 @@ def split_pipe(g, pid, t, item_id):
 
 
 def attach_items(g, items, min_panoramas=2, body_reach=0.25, end_reach=0.35, impulse_reach=0.6, box_pad=0.3):
-    """Put photo items into the scene graph g (in place). Returns a per-item report."""
+    """Put photo items into the scene graph g (in place). Returns a per-item report, and sets each kept
+    item's "node" to the node it became. Items from a point segmentation model (model.items, source
+    "model") have no panoramas to count, and an equipment item's box_m, measured on its own points,
+    is its box."""
     report, count = [], {}
-    keep = [i for i in items if i["panoramas"] >= min_panoramas and i["class"] in KIND]
+    keep = [i for i in items if i["class"] in KIND
+            and (i.get("source", "photo").startswith("model") or i["panoramas"] >= min_panoramas)]
     # big things first, so a pipe end inside a pump is the pump's before a valve claims it
     keep.sort(key=lambda i: KIND[i["class"]] != "equipment")
     for it in keep:
@@ -84,19 +88,25 @@ def attach_items(g, items, min_panoramas=2, body_reach=0.25, end_reach=0.35, imp
         nid = f"S{cat[0].upper()}{count[cat]}"
         node = Node(id=nid, category=cat, type=TYPE[cls], dexpi_class=dexpi_class(cat, TYPE[cls]),
                     position=p.round(3).tolist(),
-                    attrs={"source": "photo", "panoramas": it["panoramas"], "sightings": it["sightings"]})
+                    attrs={"source": it.get("source", "photo"), "item": True, "panoramas": it["panoramas"],
+                           "sightings": it["sightings"]})
+        it["node"] = nid
         by = g.by_id()
         if cat == "equipment":
-            size = np.asarray(it.get("size_m") or [0.8, 0.8], float)
-            half = np.array([size[0], size[0], size[1]]) / 2
-            lo, hi = p - half - box_pad, p + half + box_pad
-            node.attrs["box"] = [(p - half).round(3).tolist(), (p + half).round(3).tolist()]
+            if it.get("box_m"):                                    # measured on its points (model items)
+                blo, bhi = (np.asarray(b, float) for b in it["box_m"])
+            else:                                                 # a box width seen from some side
+                size = np.asarray(it.get("size_m") or [0.8, 0.8], float)
+                half = np.array([size[0], size[0], size[1]]) / 2
+                blo, bhi = p - half, p + half
+            lo, hi = blo - box_pad, bhi + box_pad
+            node.attrs["box"] = [blo.round(3).tolist(), bhi.round(3).tolist()]
             g.nodes.append(node)
             inside = lambda q: q is not None and np.all(np.asarray(q) >= lo) and np.all(np.asarray(q) <= hi)
             ends = [n for n in g.nodes if n.category == "end" and inside(n.position)]
             # a labelled shell (tags.tags_to_shells) knows exactly what it is: never absorbed
             shells = [n for n in g.nodes if n.category == "equipment" and n.id != nid and not n.tag
-                      and n.attrs.get("source") != "photo" and inside(n.position)]
+                      and not n.attrs.get("item") and inside(n.position)]
             for e in ends:                                        # the pipe reaches this machine
                 for ed in [x for x in g.edges if e.id in (x.src, x.dst)]:
                     g.edges.append(Edge(src=ed.src if ed.dst == e.id else ed.dst, dst=nid))
@@ -120,6 +130,7 @@ def attach_items(g, items, min_panoramas=2, body_reach=0.25, end_reach=0.35, imp
             e.category, e.type, e.dexpi_class = "valve", node.type, node.dexpi_class
             e.attrs.update(node.attrs, replaced_end=True)
             e.position = node.position
+            it["node"] = e.id
             report.append({"item": e.id, "class": cls, "how": "replaced a pipe end"})
             continue
         g.nodes.append(node)
@@ -284,9 +295,11 @@ def crop_graph(g, box, pad=0.3):
 
 
 def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Claude Sonnet 5.5",
-             threshold=0.5, photo_check=True, log=print):
+             threshold=0.5, photo_check=True, model_items=None, items_mode="pipeline", log=print):
     """Photo-first scene graph for one area. Boxes are cached in out_dir, so a rerun costs nothing.
-    Returns (graph, report)."""
+    model_items are a point segmentation model's items for the area (model.items); items_mode says
+    whose items go in (model.combine): "pipeline" (the photos'), "model" (no boxing at all) or
+    "both" (model items a photo item confirms). Returns (graph, report)."""
     import json
     from pathlib import Path
     from scipy.spatial import cKDTree
@@ -300,8 +313,12 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
     by = {i["index"]: i for i in images}
     tree = cKDTree(cloud.xyz[::2])
     report = {"box": [list(map(float, b)) for b in box], "costs": {}}
+    if items_mode != "pipeline" and model_items is None:
+        raise ValueError(f"items {items_mode!r} needs a point segmentation model (scan.model)")
     cache = out / f"boxes.{model_name(model).lower().replace(' ', '-')}.json"
-    if cache.exists():
+    if items_mode == "model":
+        views = []
+    elif cache.exists():
         views = json.loads(cache.read_text())
         log(f"{len(views)} views, boxes from {cache.name} (cached)")
     else:
@@ -315,6 +332,11 @@ def run_area(scene, e57, cloud, box, out_dir, tags=None, survey=None, model="Cla
         dets += place([dict(b) for b in v["boxes"] if b.get("score", 1) >= threshold], v, by[v["panorama"]], tree, 1024)
     items = merge(dets, box=box)
     items, dropped = support_filter(items, images, tree, {v["panorama"] for v in views})
+    if model_items is not None:
+        from .model import combine
+        report["model_items"] = {c: sum(i["class"] == c for i in model_items) for c in ("pump", "vessel", "valve", "instrument")}
+        items = combine(items, model_items, items_mode)
+    report["items_mode"] = items_mode
     report["items"] = len(items)
     report["dropped_rarely_seen"] = [{"class": d["class"], "panoramas": d["panoramas"], "share": d["share"]} for d in dropped]
     g = crop_graph(scene, box)

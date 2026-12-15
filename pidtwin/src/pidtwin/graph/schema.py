@@ -51,6 +51,7 @@ class Graph(BaseModel):
     nodes: list[Node] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    epsg: int | None = None  # scene graphs: EPSG code of the positions, when the scan declares one or the run names it
 
     def by_id(self):
         return {n.id: n for n in self.nodes}

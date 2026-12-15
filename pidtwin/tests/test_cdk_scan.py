@@ -45,8 +45,8 @@ def synth(scan_config):
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def synth_sdma(scan_enabled):
-    """Template of the SDMA connector stack, with the scan side on or off."""
+def synth_sdma(scan_enabled, deadline=("", "")):
+    """Template of the SDMA connector stack, with the scan side on or off, and the COPC connector's farm and queue."""
     script = (
         "const cdk = require('aws-cdk-lib');"
         "const { Template } = require('aws-cdk-lib/assertions');"
@@ -57,7 +57,8 @@ def synth_sdma(scan_enabled):
         "const config = loadConfig();"
         f"config.scan = {{ ...config.scan, enabled: {json.dumps(scan_enabled)} }};"
         "config.sdma = { enabled: true, contentBucketName: 'sdma-content', contentBucketKmsKeyArn: '',"
-        " trustedRoleArns: ['arn:aws:iam::111111111111:role/sdma-invoke'] };"
+        " trustedRoleArns: ['arn:aws:iam::111111111111:role/sdma-invoke'],"
+        f" deadlineFarmId: {json.dumps(deadline[0])}, deadlineQueueId: {json.dumps(deadline[1])} }};"
         "validateConfig(config);"
         "const app = new cdk.App();"
         "const env = { account: '111111111111', region: 'us-east-1' };"
@@ -105,6 +106,19 @@ class ScanConnector(unittest.TestCase):
         self.assertEqual(self.bridges(off), {})
         self.assertNotIn("SdmaStartScanFunctionArn", off["Outputs"])
         self.assertNotIn("SdmaPairFunctionArn", off["Outputs"])
+
+    def test_the_copc_connector_role_may_submit_to_the_configured_queue_only(self):
+        role_policies = lambda t: json.dumps([v for k, v in t["Resources"].items()
+                                              if k.startswith("ConnectorRole") and v["Type"] == "AWS::IAM::Policy"])
+        on = synth_sdma(False, ("farm-1", "queue-1"))
+        self.assertIn("deadline:CreateJob", role_policies(on))
+        self.assertIn("farm/farm-1/queue/queue-1/job/*", role_policies(on))
+        placeholders = set(re.findall(r"\{\{(\w+)\}\}", (CDK / "sdma" / "copc.template.json").read_text()))
+        # the template asset is passed when rendering, not a stack output
+        self.assertLessEqual(placeholders - {"CopcTemplateProjectId", "CopcTemplateAssetId"}, set(on["Outputs"]))
+        off = synth_sdma(False)
+        self.assertNotIn("deadline:", role_policies(off))
+        self.assertNotIn("SdmaDeadlineQueueId", off["Outputs"])
 
 
 @unittest.skipUnless(TS_NODE.exists(), "needs cd cdk && npm ci")
@@ -176,6 +190,23 @@ class ScanStack(unittest.TestCase):
         with self.assertRaises(AssertionError) as cm:
             synth({"enabled": True, "modelId": "us.example.unlisted-model"})
         self.assertIn("must be one of digitization.allowedModelIds", str(cm.exception))
+
+    def test_a_segmentation_model_is_invoked_by_the_runtime_only(self):
+        t = synth({"enabled": True, "model": {"endpointName": "Seg-Net", "voxel": 0.03, "timeoutMinutes": 60}})
+        runtime = next(v for v in t["Resources"].values() if v["Type"] == "AWS::BedrockAgentCore::Runtime"
+                       and "MAX_SCAN_POINTS" in v["Properties"]["EnvironmentVariables"])
+        env = runtime["Properties"]["EnvironmentVariables"]
+        self.assertEqual(json.loads(env["SCAN_MODEL"])["endpointName"], "Seg-Net")
+        policies = json.dumps([v for v in t["Resources"].values() if v["Type"] == "AWS::IAM::Policy"])
+        self.assertIn("sagemaker:InvokeEndpointAsync", policies)
+        self.assertIn("endpoint/seg-net", policies)               # endpoint ARNs are lower case
+        off = synth({"enabled": True})
+        self.assertNotIn("sagemaker:InvokeEndpointAsync", json.dumps(off))
+
+    def test_model_items_without_a_model_are_rejected(self):
+        with self.assertRaises(AssertionError) as cm:
+            synth({"enabled": True, "items": "model", "model": {"endpointName": None, "voxel": 0.03, "timeoutMinutes": 60}})
+        self.assertIn("needs scan.model.endpointName", str(cm.exception))
 
     def test_photo_first_is_off_by_default_and_reaches_prepare_scan(self):
         fns = [v for v in self.scan_resources(self.on, "AWS::Lambda::Function").values()

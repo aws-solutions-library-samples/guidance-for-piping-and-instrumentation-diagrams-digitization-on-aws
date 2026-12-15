@@ -171,7 +171,7 @@ export class PNIDSdmaStack extends cdk.Stack {
 
     const role = new iam.Role(this, 'ConnectorRole', {
       roleName: `${ROLE_PREFIX}${this.stackName}`.slice(0, 64),
-      description: 'Assumed by SDMA to run the P&ID digitization and scan connectors',
+      description: 'Assumed by SDMA to run the P&ID digitization, scan and COPC preview connectors',
       // both invocation functions usually share one role
       assumedBy: new iam.CompositePrincipal(...[...new Set(sdma.trustedRoleArns)].map((arn) => new iam.ArnPrincipal(arn))),
     });
@@ -183,6 +183,15 @@ export class PNIDSdmaStack extends cdk.Stack {
     merge.grantInvoke(role);
     // the wait step reads summary.json and ingests the plant files and overlays
     props.outputBucket.grantRead(role);
+    // the COPC preview connector (sdma/copc.template.json) submits its job to this queue and follows it
+    const deadline = sdma.deadlineFarmId ? { farm: sdma.deadlineFarmId, queue: sdma.deadlineQueueId } : undefined;
+    if (deadline) {
+      const farmArn = `arn:${this.partition}:deadline:${this.region}:${this.account}:farm/${deadline.farm}`;
+      role.addToPolicy(new iam.PolicyStatement({
+        actions: ['deadline:CreateJob', 'deadline:GetJob', 'deadline:GetQueue'],
+        resources: [farmArn, `${farmArn}/queue/${deadline.queue}`, `${farmArn}/queue/${deadline.queue}/job/*`],
+      }));
+    }
 
     for (const fn of [start, ...(startScan ? [startScan] : [])]) {
       NagSuppressions.addResourceSuppressions(fn, [
@@ -201,7 +210,8 @@ export class PNIDSdmaStack extends cdk.Stack {
     }
     NagSuppressions.addResourceSuppressions(role, [{
       id: 'AwsSolutions-IAM5',
-      reason: 'CDK grant wildcards: objects in the output bucket (run prefixes are per invocation) and versions of the bridge function',
+      reason: 'CDK grant wildcards: objects in the output bucket (run prefixes are per invocation) and versions of the bridge function; '
+        + 'jobs in the COPC connector\'s Deadline Cloud queue (job IDs are per run)',
     }], true);
 
     new cdk.CfnOutput(this, 'SdmaConnectorRoleArn', { value: role.roleArn, description: 'securityConfig.assumeRoleArn of the connector' });
@@ -218,6 +228,15 @@ export class PNIDSdmaStack extends cdk.Stack {
       new cdk.CfnOutput(this, 'RenderScanConnector', {
         value: `node sdma/render-connector.mjs ${this.stackName} scan > pnid-scan-connector.json`,
         description: 'Run from cdk/ to render the scan connector configuration to paste into SDMA',
+      });
+    }
+    if (deadline) {
+      new cdk.CfnOutput(this, 'SdmaDeadlineFarmId', { value: deadline.farm, description: 'deadlineConfig.farmId of the COPC connector' });
+      new cdk.CfnOutput(this, 'SdmaDeadlineQueueId', { value: deadline.queue, description: 'deadlineConfig.queueId of the COPC connector' });
+      // outputs cannot be empty: "none" when scan.epsg is null
+      new cdk.CfnOutput(this, 'SdmaScanEpsg', {
+        value: String(props.config.scan.epsg ?? 'none'),
+        description: 'scan.epsg, the default epsg of the COPC connector, so its copies match the scan findings',
       });
     }
     new cdk.CfnOutput(this, 'SdmaRenderPagesFunctionArn', { value: render.functionArn, description: 'Stage 1 connector function (prototype)' });

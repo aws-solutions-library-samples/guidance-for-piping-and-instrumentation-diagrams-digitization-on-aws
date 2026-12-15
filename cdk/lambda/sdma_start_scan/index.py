@@ -8,12 +8,14 @@ SDMA's content store.
 
 Event (the connector's field mappings):
   {"runId": "<parameters.connectorInvocationId>", "s3Uri": "<file.s3Uri>", "path": "<file.path>",
-   "modelId": "", "plantGraph": "", "photoFirstBox": ""}   (empty = deployment default)
+   "modelId": "", "plantGraph": "", "photoFirstBox": "", "epsg": "", "items": ""}   (empty = deployment default)
 plantGraph: "latest", a digitization run (for SDMA drawings, the P&ID connector's invocation id), an
 s3:// URI in the output bucket, or "none". Empty means none here, not the deployment default: in SDMA
 the pair connector (cdk/lambda/sdma_pair) matches the scan to the P&ID in the same asset.
 photoFirstBox: "xmin,ymin,zmin,xmax,ymax,zmax" in the scan's site metres turns on photo-first for that
 area of an E57 scan with panoramas.
+epsg: EPSG code of the scan's coordinates when the file declares none, for findings.geojson.
+items: whose items the scene graph takes: pipeline, model or both (pidtwin.scan.model).
 """
 import json
 import logging
@@ -52,6 +54,13 @@ def run_config(event):
             raise ValueError(f"photoFirstBox {event['photoFirstBox']!r} must be six numbers: "
                              "xmin,ymin,zmin,xmax,ymax,zmax")
         cfg["photoFirst"] = {"enabled": True, "box": box}
+    if event.get("epsg"):
+        code = str(event["epsg"]).strip().upper().removeprefix("EPSG:")
+        if not code.isdigit():
+            raise ValueError(f"epsg {event['epsg']!r} must be an EPSG code, such as 32615")
+        cfg["epsg"] = int(code)
+    if event.get("items"):
+        cfg["items"] = event["items"].strip().lower()   # PrepareScan checks it against the deployment
     return cfg
 
 

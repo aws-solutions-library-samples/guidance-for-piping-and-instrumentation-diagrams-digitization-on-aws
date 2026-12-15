@@ -31,6 +31,11 @@ export interface NetworkingConstructProps {
   availabilityZoneIds?: string[];
   /** Also allow states:StartExecution through the Step Functions endpoint (the SDMA connector's bridge Lambda). */
   allowStartExecution?: boolean;
+  /**
+   * The scan side's point segmentation model endpoint (scan.model.endpointName): a SageMaker Runtime
+   * endpoint that allows invoking it, and nothing else, so the scan runtime can reach it from the VPC.
+   */
+  modelEndpointName?: string;
 }
 
 /**
@@ -109,7 +114,7 @@ export class NetworkingConstruct extends Construct {
     ]);
 
     if (this.created || props.createVpcEndpoints) {
-      this.createVpcEndpoints(endpoints, routeTableIds, props.allowStartExecution ?? false);
+      this.createVpcEndpoints(endpoints, routeTableIds, props.allowStartExecution ?? false, props.modelEndpointName);
     }
   }
 
@@ -157,7 +162,8 @@ export class NetworkingConstruct extends Construct {
     return { vpc, subnets };
   }
 
-  private createVpcEndpoints(flags: EndpointFlags, routeTableIds: string[] | undefined, allowStartExecution: boolean): void {
+  private createVpcEndpoints(flags: EndpointFlags, routeTableIds: string[] | undefined, allowStartExecution: boolean,
+    modelEndpointName?: string): void {
     const region = cdk.Stack.of(this).region;
     const account = cdk.Stack.of(this).account;
 
@@ -200,6 +206,12 @@ export class NetworkingConstruct extends Construct {
       iface('CloudWatchLogs', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS, [
         allow(['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
           [`arn:aws:logs:${region}:${account}:*`]),
+      ]);
+    }
+    if (modelEndpointName) {
+      iface('SageMakerRuntime', ec2.InterfaceVpcEndpointAwsService.SAGEMAKER_RUNTIME, [
+        // endpoint ARNs are lower case
+        allow(['sagemaker:InvokeEndpointAsync'], [`arn:aws:sagemaker:${region}:${account}:endpoint/${modelEndpointName.toLowerCase()}`]),
       ]);
     }
     if (flags.s3) {

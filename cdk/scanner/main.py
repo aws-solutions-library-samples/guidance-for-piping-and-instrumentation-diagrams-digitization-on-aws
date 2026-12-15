@@ -52,6 +52,8 @@ MAX_BYTES = int(os.environ.get("MAX_SCAN_MB", "2048")) * 1024 ** 2
 # (pidtwin.scan.job.RAW_PER_WORKING). 17.6M working points peaked at 3.6 GiB on a real scan, inside the
 # session's 8 GB (the AgentCore default; CloudFormation does not expose resource configurations yet).
 MAX_POINTS = int(os.environ.get("MAX_SCAN_POINTS", "20000000"))
+# your own point segmentation model (scan.model): {"endpointName", "voxel", "timeoutMinutes"}, or {}
+SCAN_MODEL = json.loads(os.environ.get("SCAN_MODEL") or "{}")
 
 
 def _plant_graph(uri):
@@ -62,6 +64,17 @@ def _plant_graph(uri):
     if u.scheme != "s3" or (OUTPUT_BUCKET and u.netloc != OUTPUT_BUCKET):
         raise ValueError(f"config.plantGraph must be an s3:// URI in {OUTPUT_BUCKET}, got {uri!r}")
     return load_graph(s3.get_object(Bucket=u.netloc, Key=u.path.lstrip("/"))["Body"].read())
+
+
+def _model(output_prefix):
+    """The deployment's point segmentation model (scan.model), or None. Its request goes under
+    model-io/<the scan's output prefix>, one per scan."""
+    if not SCAN_MODEL.get("endpointName"):
+        return None
+    from pidtwin.scan.model import AsyncEndpoint
+    return AsyncEndpoint(SCAN_MODEL["endpointName"], OUTPUT_BUCKET, f"model-io/{output_prefix}",
+                         voxel=SCAN_MODEL.get("voxel", 0.03),
+                         timeout_s=60 * SCAN_MODEL.get("timeoutMinutes", 60), s3=s3, logger=log.info)
 
 
 def _sheet_image(uri):
@@ -119,7 +132,9 @@ def process(payload):
         result = process_scan(local, S3Sink(out_bucket, payload["outputPrefix"], s3), model_id=model_id,
                               plant_graph=plant, voxel=cfg.get("voxel", 0.01), classify=classify,
                               workers=cfg.get("workers", 6), photo_first=pf if photo_first else None,
-                              max_points=MAX_POINTS, load_image=_sheet_image, logger=log.info)
+                              max_points=MAX_POINTS, load_image=_sheet_image, epsg=cfg.get("epsg"),
+                              name=payload.get("fileName") or Path(key).name, model=_model(payload["outputPrefix"]),
+                              items=cfg.get("items"), logger=log.info)
     # matched and plantGraph are always set, so the SDMA connector can map them (match is null without a plant
     # graph); "none", not "": SDMA 1.7.0 drops empty attribute values on the next save, then rejects that version
     return {**result, "status": "SUCCEEDED", "scanId": payload.get("scanId"),

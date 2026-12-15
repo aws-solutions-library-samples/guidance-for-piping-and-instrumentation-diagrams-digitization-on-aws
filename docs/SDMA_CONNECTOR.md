@@ -167,21 +167,24 @@ SDMA asset: upload area-7.e57
        1. lambdaInvoke  SdmaStartScan ──StartExecution──> scan workflow (name = invocation id)
        2. wait          polls s3://<OutputBucket>/<invocation id>/summary.json every 60 s
             on success: derived files  scene.graph.json, issues.json, match.json, review.html, and
-                                       classify.json, or photofirst.json and tags.json, by path
+                                       classify.json, or photofirst.json and tags.json, by path;
+                                       findings.geojson, drawn by the point cloud viewer
                         file metadata  scanStatus, scanPath, scanEquipment, scanValves,
                                        scanInstruments, scanPipes, scanPlantGraph, scanMatched,
                                        scanCostUsd
             on _FAILED.json: the invocation fails with the workflow's error
 ```
 
-The trigger takes three optional parameters. Left empty, `modelId` and `photoFirstBox` take the
-deployment's `scan` defaults, and `plantGraph` means no match in this run (see
+The trigger takes five optional parameters. Left empty, `modelId`, `photoFirstBox`, `epsg` and `items`
+take the deployment's `scan` defaults, and `plantGraph` means no match in this run (see
 [Scan and P&ID in one asset](#scan-and-pid-in-one-asset)):
 
 | Parameter | Meaning |
 |---|---|
 | `modelId` | Bedrock model that classifies components. Must be in `digitization.allowedModelIds`. |
 | `plantGraph` | Match in this run against `latest`, a digitization run, or an `s3://` URI in the output bucket. For a drawing digitized by the connector above, the run is the drawing's connector invocation id. Empty: no match here. |
+| `items` | Whose items the scene graph takes: `pipeline`, `model` (your own point segmentation model) or `both`. Empty: `scan.items`. See [Bring your own segmentation model](SCAN_MODEL.md#choosing-whose-items-a-scan-uses). |
+| `epsg` | EPSG code of the scan's coordinates, such as `32615`, when the file declares none. Empty: `scan.epsg`. See [Findings in the viewer](#findings-in-the-viewer). |
 | `photoFirstBox` | `xmin,ymin,zmin,xmax,ymax,zmax` in the scan's site metres. Takes the [photo-first](SCAN_MATCHING.md#photo-first) path for that area of an E57 scan with panoramas. To work several areas of one scan, run the connector on demand once per area. |
 
 To create it, render the configuration and add it as a second deriver, as in
@@ -256,9 +259,120 @@ AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization pair > 
 AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization pair-alert > pnid-pair-alert.json
 ```
 
+### Viewing a scan in the portal
+
+The Spatial Data Portal streams a LAS or LAZ scan into its point cloud viewer only from a COPC copy
+or level-of-detail tiles. SDMA's built-in "Verification, extraction and transformation" connector
+makes the tiles with PotreeConverter, which neither of its Conda channels (`deadline-cloud` and
+`conda-forge`) provides. The job then skips the step, reports success, and the viewer shows no
+scan. The "Point cloud - COPC preview" connector fills the gap. It runs
+[Untwine](https://github.com/hobuinc/untwine) from conda-forge on SDMA's Deadline Cloud queue.
+
+It converts the classified copy of the scan, not the upload. The scan connector attaches
+`<name>.classified.laz`: every point of the scan, with its colour and intensity, its LAS class and
+the number of the item it belongs to. The COPC connector converts that copy and attaches it next to
+the scan as its preview. The viewer then streams the scan in its own colours, and can colour it by
+class or by item (see [Findings in the viewer](#findings-in-the-viewer)). One preview per scan keeps
+the choice of copy unambiguous, so a scan can be viewed once the scan connector has finished, not
+before. The scan connector writes the copy on the geometry path only; a photo-first E57 scan has
+none, and SDMA streams E57 itself.
+
+```
+SDMA asset: upload area-7.laz
+  └─ connector "3D scan matching"  ...  derived file area-7.classified.laz
+       └─ connector "Point cloud - COPC preview" (on that derived file)
+            deadlineJob  sdma/copc/template.yaml on the SDMA queue:
+                         untwine area-7.classified.laz -> area-7.classified.copc.laz
+                 on success: derived file area-7.classified.copc.laz, next to it: the scan's preview
+                 no COPC file written: the job, and so the invocation, fails
+```
+
+1. Add SDMA's Deadline Cloud farm and queue to `cdk/config.json`, and redeploy the connector stack.
+   They are the `spatial-data-management-main-queue` of the farm SDMA deployed. The connector role
+   may then submit jobs to that queue.
+
+   ```json
+   "sdma": { "deadlineFarmId": "farm-<id>", "deadlineQueueId": "queue-<id>" }
+   ```
+
+   ```bash
+   aws deadline list-farms --query 'farms[].[farmId,displayName]' --output text
+   aws deadline list-queues --farm-id <farm id> --query 'queues[].[queueId,displayName]' --output text
+   ```
+
+2. Upload `cdk/sdma/copc/template.yaml` as `template.yaml` to an SDMA asset, for example an asset
+   named "COPC job" in a project only administrators can edit. Anyone who can change that asset can
+   change what the job runs.
+3. Render the connector with that project and asset, and add it as a deriver of the **AWS Deadline
+   Cloud** type:
+
+   ```bash
+   AWS_REGION=<sdma region> node sdma/render-connector.mjs PNIDDigitization copc \
+     CopcTemplateProjectId=project-<id> CopcTemplateAssetId=asset-<id> > pnid-copc-connector.json
+   ```
+
+4. Add it to the permitted connectors of the asset template for your scans. To convert a scan that is
+   already in an asset, run the connector on demand on it.
+
+Because it converts the classified copy, the connector needs the scan connector on the same asset
+template.
+
+A classified LAZ you upload yourself, such as one from another segmentation, converts too, if its name
+ends in `.classified.laz`. Its COPC copy becomes its own preview, so open the uploaded file to view it.
+The scan connector skips such files, since they are already classified.
+
+The trigger's optional `epsg` parameter gives the COPC copy a coordinate system when the scan
+declares none. A scan's own system is kept. It defaults to `scan.epsg`, filled in when you render the
+connector, so re-render it after changing `scan.epsg`. The viewer needs one to draw
+[findings](#findings-in-the-viewer).
+
+### Findings in the viewer
+
+The point cloud viewer shows the segmentation in two ways at once, on the scan's COPC preview:
+
+- **The points.** Colour by **classification** to see each point's class, or by **point source** to
+  see one colour per item. The classes are user-defined LAS codes, so the viewer lists them by number:
+
+  | Code | Class |
+  |---|---|
+  | 1 | Unclassified: no item |
+  | 64 | Pipe |
+  | 65 | Valve |
+  | 66 | Instrument |
+  | 67 | Equipment |
+  | 68 | Fitting or tee |
+  | 69 | Open line end |
+
+  Each point takes the class of the working point in its voxel (`scan.voxel`), the one segmentation
+  labelled. The item number is the item's position in `scene.graph.json`.
+- **The findings**, drawn over the points. The scan connector attaches `findings.geojson` to each
+  scan, and the viewer shows it as a **Scan components** panel. It has a layer each for equipment,
+  valves, instruments, fittings and pipes. Items are drawn as boxes, and pipes as lines along their
+  axes. Choose an item to see its id, tag and type.
+
+With the scan and its P&ID in one asset, the pair connector adds a **Scan vs P&ID** panel. It shows
+the items matched to the P&ID, the scan items that are not on it, and the pipes on the P&ID. Choose a
+matched item to see the P&ID item it matched. The pair connector writes this file only when the scene
+graph started the match, because the viewer reads findings from the files derived from the point
+cloud. If the P&ID finished last, run the pair connector on demand on the scan's
+`scene.graph.json`.
+
+The viewer draws findings on the scan's COPC preview, and only in an EPSG coordinate system that
+both files declare. A LAS or LAZ file that declares one needs nothing more. Otherwise, give the code
+to both connectors, as the `epsg` parameter or `scan.epsg`:
+
+| Connector | What `epsg` does |
+|---|---|
+| Point cloud - COPC preview | Gives the COPC copy that coordinate system. |
+| 3D scan matching | Puts the findings, and the scene graph, in it. |
+
+A site that uses local coordinates has no EPSG code of its own. Any projected system in metres then
+works for viewing, such as the UTM zone of the site. The viewer also uses the code to place the scan
+on its map. Without a code, the panel says the point cloud declares no EPSG coordinate system.
+
 ## Cleanup
 
-Remove the connectors (drawing, scan, pair and its alert) from the asset templates and delete them in SDMA first. Then, with
+Remove the connectors (drawing, scan, pair and its alert, COPC preview) from the asset templates and delete them in SDMA first. Then, with
 `sdma.enabled` still `true`:
 
 ```bash

@@ -45,6 +45,22 @@ export interface ScanConfig {
    * execution, so the box is normally set per run (config.photoFirst.box in the execution input).
    */
   photoFirst: PhotoFirstConfig;
+  /**
+   * EPSG code of the scans' coordinates, for scans that declare none (a scan's own code wins). The Spatial Data
+   * Portal draws findings.geojson over a scan only in the scan's EPSG system; null: no findings for such scans.
+   */
+  epsg: number | null;
+  /**
+   * Your own point segmentation model (docs/SCAN_MODEL.md), served by a SageMaker asynchronous
+   * inference endpoint that keeps the contract in pidtwin.scan.model. endpointName null: no model.
+   */
+  model: { endpointName: string | null; voxel: number; timeoutMinutes: number };
+  /**
+   * Whose items a scan's graph takes (pidtwin.scan.model.ITEMS_MODES): "pipeline" (geometric fitting and
+   * Bedrock classification, or photo-first's photos), "model", or "both" (the model's items the
+   * pipeline confirms). null: "model" with a model, else "pipeline". A run can choose (config.items).
+   */
+  items: 'pipeline' | 'model' | 'both' | null;
 }
 
 export interface PhotoFirstConfig {
@@ -63,6 +79,8 @@ export interface PhotoFirstConfig {
 }
 
 export interface StackConfig {
+  /** Tags for every resource of every stack, such as a cost centre or an owner. */
+  tags: Record<string, string>;
   /** Empty vpcId: the stack creates its own isolated VPC. Otherwise the existing VPC and subnets are used. */
   vpc: {
     vpcId: string;
@@ -92,6 +110,12 @@ export interface StackConfig {
      * connector) and ResourceOperationFunction (it test-assumes the role when the connector is created).
      */
     trustedRoleArns: string[];
+    /**
+     * AWS Deadline Cloud farm and queue that the COPC preview connector (sdma/copc.template.json) submits to,
+     * usually SDMA's own. Both empty: the connector role gets no Deadline permissions.
+     */
+    deadlineFarmId: string;
+    deadlineQueueId: string;
   };
 }
 
@@ -150,6 +174,22 @@ export function validateConfig(cfg: StackConfig): StackConfig {
         throw new Error('scan.photoFirst.surveyPanoramas must be an integer from 1 to 100');
       }
     }
+    const m = s.model;
+    if (m.endpointName !== null && !/^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$/.test(m.endpointName)) {
+      throw new Error('scan.model.endpointName must be null or a SageMaker endpoint name');
+    }
+    if (!(m.voxel >= 0.005 && m.voxel <= 0.2) || !(m.timeoutMinutes >= 5 && m.timeoutMinutes <= 60)) {
+      throw new Error('scan.model.voxel must be 0.005 to 0.2 metres, and scan.model.timeoutMinutes 5 to 60');
+    }
+    if (s.items !== null && !['pipeline', 'model', 'both'].includes(s.items)) {
+      throw new Error('scan.items must be null, "pipeline", "model" or "both"');
+    }
+    if (s.items !== null && s.items !== 'pipeline' && m.endpointName === null) {
+      throw new Error(`scan.items "${s.items}" needs scan.model.endpointName`);
+    }
+    if (s.epsg !== null && !(Number.isInteger(s.epsg) && s.epsg > 0 && s.epsg < 1e6)) {
+      throw new Error('scan.epsg must be null or an EPSG code, such as 32615');
+    }
     if (s.uploadTrigger.enabled && cfg.orchestration.uploadTrigger.enabled
         && s.uploadTrigger.prefix === cfg.orchestration.uploadTrigger.prefix) {
       throw new Error('scan.uploadTrigger.prefix must differ from orchestration.uploadTrigger.prefix, '
@@ -158,6 +198,9 @@ export function validateConfig(cfg: StackConfig): StackConfig {
   }
   if (cfg.sdma.enabled && (!cfg.sdma.contentBucketName || !cfg.sdma.trustedRoleArns.length)) {
     throw new Error('sdma.enabled needs sdma.contentBucketName and sdma.trustedRoleArns (see docs/SDMA_CONNECTOR.md)');
+  }
+  if (!cfg.sdma.deadlineFarmId !== !cfg.sdma.deadlineQueueId) {
+    throw new Error('sdma.deadlineFarmId and sdma.deadlineQueueId must be set together, or both left empty');
   }
   return cfg;
 }
@@ -172,9 +215,9 @@ export function loadConfig(): StackConfig {
 /** The per-execution part of the scan config, as the PrepareScan Lambda receives it. */
 export function scanDefaults(
   s: ScanConfig,
-): Pick<ScanConfig, 'modelId' | 'classify' | 'voxel' | 'workers' | 'plantGraph' | 'photoFirst'> {
-  const { modelId, classify, voxel, workers, plantGraph, photoFirst } = s;
-  return { modelId, classify, voxel, workers, plantGraph, photoFirst };
+): Pick<ScanConfig, 'modelId' | 'classify' | 'voxel' | 'workers' | 'plantGraph' | 'photoFirst' | 'epsg' | 'items'> {
+  const { modelId, classify, voxel, workers, plantGraph, photoFirst, epsg, items } = s;
+  return { modelId, classify, voxel, workers, plantGraph, photoFirst, epsg, items };
 }
 
 /** The per-execution part of the config, as the PrepareInput Lambda receives it. */

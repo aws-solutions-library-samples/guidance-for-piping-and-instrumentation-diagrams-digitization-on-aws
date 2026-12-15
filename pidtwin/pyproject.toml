@@ -26,3 +26,7 @@ pidtwin = "pidtwin.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# the model endpoint's requirements (pidtwin.scan.serve.package puts it in model.tar.gz)
+"pidtwin.scan.serve" = ["requirements.txt"]

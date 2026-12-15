@@ -303,6 +303,17 @@ def cmd_scan_score(a):
                + (["-o", a.output] if a.output else []))
 
 
+def cmd_scan_model(a):
+    from .scan import serve
+    if a.model_cmd == "package":
+        print(serve.package(a.checkpoint, a.config, a.output, pointcept_archive=a.pointcept_archive))
+    elif a.model_cmd == "deploy":
+        print(serve.deploy(a.archive, a.name, stack=a.stack, instance=a.instance, max_instances=a.max_instances,
+                           tags=dict(t.split("=", 1) for t in a.tag)))
+    else:
+        serve.delete(a.name)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="pidtwin", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -389,6 +400,29 @@ def main(argv=None):
     q.add_argument("--no-photo-check", action="store_true", help="skip asking the model about ambiguous tags")
     q.add_argument("--work", help="working directory (views, cached boxes)")
     q.set_defaults(fn=cmd_scan_photofirst)
+    q = ssub.add_parser("train", help="train your own point segmentation model (weak labels, SageMaker)")
+    tsub = q.add_subparsers(dest="train_cmd", required=True)
+    from .scan.train import sm as train_sm, weak as train_weak
+    train_weak.add_commands(tsub)
+    train_sm.add_commands(tsub)
+    q.set_defaults(fn=lambda a: a.train_fn(a))
+    q = ssub.add_parser("model", help="your own point segmentation model on a SageMaker async endpoint (scan.model)")
+    msub = q.add_subparsers(dest="model_cmd", required=True)
+    r = msub.add_parser("package", help="checkpoint + model.json -> model.tar.gz for the endpoint")
+    r.add_argument("checkpoint"); r.add_argument("--config", required=True, help="model.json (pidtwin.scan.serve.inference)")
+    r.add_argument("-o", "--output", default="model.tar.gz")
+    r.add_argument("--pointcept-archive", help="a local copy of Pointcept's GitHub tarball at POINTCEPT_COMMIT")
+    r = msub.add_parser("deploy", help="model.tar.gz -> async endpoint that scales to zero")
+    r.add_argument("archive"); r.add_argument("--name", required=True, help="the endpoint, scan.model.endpointName")
+    r.add_argument("--stack", default="PNIDDigitization")
+    r.add_argument("--instance", default="ml.g5.xlarge,ml.g6.xlarge",
+                   help="instance type, or several comma-separated, tried in order when capacity is short")
+    r.add_argument("--max-instances", type=int, default=1)
+    r.add_argument("--tag", action="append", default=[], metavar="KEY=VALUE",
+                   help="tag the model, endpoint config and endpoint; repeat for more")
+    r = msub.add_parser("delete", help="the endpoint, its configs, models and scaling")
+    r.add_argument("name")
+    q.set_defaults(fn=cmd_scan_model)
     q = ssub.add_parser("score", help="score a scene graph (and its match) against a hand-checked P&ID")
     q.add_argument("scene"); q.add_argument("truth"); q.add_argument("match", nargs="?")
     q.add_argument("--box", type=float, nargs=4, metavar=("X0", "Y0", "X1", "Y1")); q.add_argument("-o", "--output")

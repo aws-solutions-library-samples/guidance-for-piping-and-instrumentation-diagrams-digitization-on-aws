@@ -401,6 +401,7 @@ From `cdk/`, `npm test` type-checks the CDK app and runs the same tests.
 - [Configuration](docs/CONFIGURATION.md): deployment and per-run settings, choosing a model, networking
 - [API reference](docs/API_REFERENCE.md): workflow input, Lambda and agent payloads, output formats, graph convention
 - [Matching a 3D scan](docs/SCAN_MATCHING.md): segment a laser scan into the same kind of graph and compare it with the P&IDs (optional)
+- [Bring your own segmentation model](docs/SCAN_MODEL.md): find a scan's items with a point segmentation model of your own, trained on your scans (optional)
 - [SDMA connector](docs/SDMA_CONNECTOR.md): digitize drawings, and match scans, uploaded to Spatial Data Management on AWS (optional)
 - [Troubleshooting](docs/TROUBLESHOOTING.md): model access, throttling, timeouts, failed sheets
 - [CDK stack](cdk/README.md): what the stack creates and how the code is packaged

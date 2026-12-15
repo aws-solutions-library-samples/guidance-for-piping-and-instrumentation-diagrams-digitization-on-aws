@@ -22,6 +22,12 @@ Each match also writes scan-match-ready.json with its counts. Its upload starts 
 (cdk/sdma/pair-alert.template.json): SDMA 1.7.0 raises no event for a connector's metadata write, so
 the alert cannot trigger on the metadata. Not *.review.json, which starts the P&ID review alert.
 
+A match started by the scene graph also writes findings.geojson (pidtwin.scan.findings): the scan's
+items and pipes with their match status, which the Spatial Data Portal's point cloud viewer draws over
+the scan. The viewer reads findings from the files derived from the point cloud, so a match started by
+the plant graph, attached next to the drawing, writes none; run the connector on demand on the
+scene.graph.json to get them.
+
 Returns matchPrefix (always: the connector's output reads it, and its filters match nothing until
 there is something to attach), status (PENDING or MATCHED), the match counts and fixes (decisions applied).
 """
@@ -36,6 +42,7 @@ from pathlib import Path
 from pidtwin.graph.schema import Graph
 from pidtwin.match.matcher import match
 from pidtwin.match.review import build_page
+from pidtwin.scan.findings import geojson
 from pidtwin.solution import get_client
 
 log = logging.getLogger()
@@ -140,6 +147,9 @@ def lambda_handler(event, context):
         page = build_page(rep, scene, plant, Path(d) / "review.html", fixes, load_image=_sheet_image)
         s3.put_object(Bucket=OUTPUT_BUCKET, Key=f"{prefix}review.html", Body=page.read_bytes(),
                       ContentType="text/html")
+    if kind == "scene":
+        s3.put_object(Bucket=OUTPUT_BUCKET, Key=f"{prefix}findings.geojson", ContentType="application/geo+json",
+                      Body=json.dumps(geojson(scene, rep)).encode())
     s = rep["summary"]
     n_fixes = sum(len(v) for v in (fixes or {}).values())
     _put_json(f"{prefix}{READY}", {"asset": asset, "matched": s["matched"], "pidComponents": s["pid_components"],

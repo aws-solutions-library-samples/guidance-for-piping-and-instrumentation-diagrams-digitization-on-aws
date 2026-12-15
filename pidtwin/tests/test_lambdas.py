@@ -259,17 +259,18 @@ class SdmaStartScan(unittest.TestCase):
     def test_starts_named_execution_with_overrides(self):
         out = self.mod.lambda_handler({"runId": "inv-1", "s3Uri": "s3://sdma/ab/cd", "path": "site/Area 7.E57",
                                        "modelId": ALLOWED[1], "plantGraph": "inv-0",
-                                       "photoFirstBox": "0, 0, 0, 5, 4.5, 3"}, None)
+                                       "photoFirstBox": "0, 0, 0, 5, 4.5, 3", "epsg": "EPSG:32615", "items": "Both"}, None)
         self.assertEqual(out["outputPrefix"], "s3://out/inv-1/")
         self.assertEqual(self.calls[0]["name"], "inv-1")
         self.assertEqual(json.loads(self.calls[0]["input"]),
                          {"bucket": "sdma", "key": "ab/cd", "fileName": "Area 7.E57",
                           "config": {"modelId": ALLOWED[1], "plantGraph": "inv-0",
-                                     "photoFirst": {"enabled": True, "box": [0, 0, 0, 5, 4.5, 3]}}})
+                                     "photoFirst": {"enabled": True, "box": [0, 0, 0, 5, 4.5, 3]}, "epsg": 32615,
+                                     "items": "both"}})
 
     def test_empty_parameters_keep_the_defaults_but_skip_matching(self):
         ok = {"runId": "inv-1", "s3Uri": "s3://sdma/ab", "path": "a.laz"}
-        self.mod.lambda_handler({**ok, "modelId": "", "plantGraph": "", "photoFirstBox": ""}, None)
+        self.mod.lambda_handler({**ok, "modelId": "", "plantGraph": "", "photoFirstBox": "", "epsg": "", "items": ""}, None)
         # no plantGraph: no match in the scan run; the pair connector matches within the asset
         self.assertEqual(json.loads(self.calls[0]["input"])["config"], {"plantGraph": None})
         self.mod.lambda_handler({**ok, "plantGraph": "latest"}, None)
@@ -279,7 +280,7 @@ class SdmaStartScan(unittest.TestCase):
         ok = {"runId": "inv-1", "s3Uri": "s3://sdma/ab", "path": "a.laz"}
         for bad, msg in [({"runId": "a b"}, "runId"), ({"s3Uri": "s3://other/ab"}, "content bucket"),
                          ({"path": "area-7.pdf"}, "point cloud"), ({"photoFirstBox": "0,0,0,5,4"}, "six numbers"),
-                         ({"photoFirstBox": "a,b,c,d,e,f"}, "six numbers")]:
+                         ({"photoFirstBox": "a,b,c,d,e,f"}, "six numbers"), ({"epsg": "UTM 15N"}, "EPSG code")]:
             with self.assertRaises(ValueError) as e:
                 self.mod.lambda_handler({**ok, **bad}, None)
             self.assertIn(msg, str(e.exception))
@@ -302,7 +303,15 @@ class SdmaPair(unittest.TestCase):
         return self.mod.lambda_handler({"invocationId": inv, "assetId": asset, "s3Uri": f"s3://sdma/{key}"}, None)
 
     def test_matches_only_once_the_asset_has_both_graphs(self):
+        from pidtwin.graph.schema import Graph
         objects = self.mod.s3.objects
+        scene = Graph.model_validate_json(objects["sdma", "p/Data/scene.xxh128"])
+        for i, n in enumerate(scene.nodes):  # a real scene graph places its items and pipes; simulate() does not
+            n.position = [float(i), 0.0, 1.0]
+            if n.category == "pipe":
+                n.attrs["ends"] = [[float(i), 0.0, 1.0], [i + 0.5, 0.0, 1.0]]
+        scene.epsg = 32615
+        objects["sdma", "p/Data/scene.xxh128"] = scene.model_dump_json().encode()
         first = self.run_it("inv-1", "p/Data/plant.xxh128")
         self.assertEqual((first["status"], first["matched"]), ("PENDING", 0))
         self.assertEqual(first["matchPrefix"], "s3://out/sdma-pairs/asset-1/inv-1/")
@@ -320,8 +329,15 @@ class SdmaPair(unittest.TestCase):
         self.assertEqual((ready["matched"], ready["fixes"]), (second["matched"], 0))
         self.assertNotIn(("out", "sdma-pairs/asset-1/inv-1/scan-match-ready.json"), objects)  # pending: no alert
         self.assertNotIn(b"data:image/png", objects["out", "sdma-pairs/asset-1/inv-2/review.html"])  # no image yet
+        # started by the scene graph: findings for the point cloud viewer, with each item's match
+        findings = json.loads(objects["out", "sdma-pairs/asset-1/inv-2/findings.geojson"])
+        matched = {f["properties"]["id"] for f in findings["features"] if f["properties"]["match"] == "matched"}
+        self.assertTrue(matched)
+        self.assertEqual({m["scene"] for m in rep["matches"]} - matched, set())  # every matched item, at least
         # a re-run of either side matches again, against the other's latest graph
         self.assertEqual(self.run_it("inv-3", "p/Data/plant.xxh128")["status"], "MATCHED")
+        # started by the plant graph, attached next to the drawing: no findings, the viewer would not see them
+        self.assertNotIn(("out", "sdma-pairs/asset-1/inv-3/findings.geojson"), objects)
 
     def test_uploaded_fixes_are_applied_now_and_to_later_matches(self):
         import re
@@ -372,6 +388,13 @@ class SdmaPair(unittest.TestCase):
         self.run_it("inv-1", "p/Data/plant.xxh128")
         self.run_it("inv-2", "p/Data/scene.xxh128")
         self.assertIn(b"data:image/png;base64,", objects["out", "sdma-pairs/asset-1/inv-2/review.html"])
+
+    def test_imports_without_numpy(self):
+        """The SdmaPair bundle has pidtwin but not the scan extra; importing numpy would fail the Lambda."""
+        with mock.patch.dict(sys.modules, {"numpy": None, "scipy": None, "laspy": None}):
+            for m in [m for m in sys.modules if m.startswith(("pidtwin.scan", "pidtwin.match"))]:
+                sys.modules.pop(m)
+            load("sdma_pair", {"OUTPUT_BUCKET": "out", "CONTENT_BUCKET": "sdma"})
 
     def test_rejects_bad_events(self):
         self.mod.s3.objects["sdma", "p/Data/other.xxh128"] = b'{"source": "dexpi", "nodes": [], "edges": []}'
@@ -491,7 +514,8 @@ class SdmaStages(unittest.TestCase):
 
 SCAN_DEFAULTS = {"modelId": ALLOWED[0], "classify": True, "voxel": 0.01, "workers": 6, "plantGraph": "latest",
                  "photoFirst": {"enabled": False, "box": None, "boxModelId": ALLOWED[0], "tagSurvey": True,
-                                "surveyModelId": ALLOWED[1], "surveyPanoramas": 15, "photoCheck": True}}
+                                "surveyModelId": ALLOWED[1], "surveyPanoramas": 15, "photoCheck": True}, "epsg": None,
+                 "items": None}
 
 
 class PrepareScan(unittest.TestCase):
@@ -540,11 +564,27 @@ class PrepareScan(unittest.TestCase):
             ({"config": {"modelId": "us.example.unlisted"}}, "not allowed"),
             ({"config": {"plantGraph": "s3://other/plant.graph.json"}}, "output bucket"),
             ({"config": {"plantGraph": "nope"}}, "not found"),
+            ({"config": {"epsg": "32615"}}, "epsg"),
+            ({"config": {"epsg": True}}, "epsg"),
+            ({"config": {"items": "photo"}}, "items"),
+            ({"config": {"items": "model"}}, "scan.model.endpointName"),   # this deployment has no model
         ]
         for over, msg in bad:
             with self.subTest(over=over), self.assertRaises(self.mod.InputError) as cm:
                 self.run_it(**over)
             self.assertIn(msg, str(cm.exception))
+
+    def test_items_from_a_model_need_one_deployed(self):
+        self.assertEqual(self.run_it(config={"items": "pipeline"})["config"]["items"], "pipeline")
+        self.mod.MODEL_ENDPOINT = "seg"
+        try:
+            self.assertEqual(self.run_it(config={"items": "both"})["config"]["items"], "both")
+        finally:
+            self.mod.MODEL_ENDPOINT = ""
+
+    def test_epsg_takes_a_code_or_null(self):
+        self.assertEqual(self.run_it(config={"epsg": 32615})["config"]["epsg"], 32615)
+        self.assertIsNone(self.run_it()["config"].get("epsg"))
 
     def test_photo_first_takes_its_box_per_run_over_the_defaults(self):
         out = self.run_it(config={"photoFirst": {"enabled": True, "box": [0, 0, 0, 5, 4, 3]}})
@@ -613,3 +653,46 @@ class DispatchScan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SdmaOutputFilters(unittest.TestCase):
+    """SDMA applies fileNameRegex from the start of the name (re.match), so each connector's output
+    filters must pick exactly the files the workflow writes."""
+
+    def filters(self, name):
+        doc = json.loads((Path(__file__).resolve().parents[2] / "cdk" / "sdma" / f"{name}.template.json").read_text())
+        out = []
+        for t in doc["triggers"]:
+            for step in t.get("steps") or [t]:
+                block = step.get("output") or (step.get("deadlineJob") or {}).get("output") or {}
+                for key in ("derivedFiles", "siblingDerivedFiles"):
+                    out += [e["filter"]["fileNameRegex"] for e in block.get(key) or []]
+        return out
+
+    def picked(self, name, files):
+        import re
+        return {f for f in files if any(re.match(rx, f) for rx in self.filters(name))}
+
+    def test_scan_connector_ingests_each_scan_output(self):
+        wanted = {"scene.graph.json", "issues.json", "classify.json", "match.json", "review.html",
+                  "photofirst.json", "tags.json", "findings.geojson", "area-7.classified.laz"}
+        self.assertEqual(self.picked("scan", wanted | {"scene.points.npz", "boxes.json"}), wanted)
+
+    def test_copc_connector_converts_only_the_classified_copy(self):
+        doc = json.loads((Path(__file__).resolve().parents[2] / "cdk" / "sdma" / "copc.template.json").read_text())
+        import re
+        rx = doc["triggers"][0]["filter"]["fileNameRegex"]
+        self.assertEqual({f for f in ("area-7.laz", "area-7.classified.laz", "area-7.classified.copc.laz")
+                          if re.match(rx, f)}, {"area-7.classified.laz"})
+        self.assertEqual(self.picked("copc", {"area-7.classified.copc.laz", "area-7.laz"}), {"area-7.classified.copc.laz"})
+        # a classified copy uploaded by hand converts too; the scan connector leaves it alone
+        upload = next(t for t in doc["triggers"] if t["resources"] == ["file"])
+        self.assertTrue(re.match(upload["filter"]["fileNameRegex"], "skid.network.classified.laz"))
+        scan = json.loads((Path(__file__).resolve().parents[2] / "cdk" / "sdma" / "scan.template.json").read_text())
+        rx = scan["triggers"][0]["filter"]["fileNameRegex"]
+        self.assertEqual({f for f in ("skid.e57", "a.laz", "skid.network.classified.laz") if re.match(rx, f)},
+                         {"skid.e57", "a.laz"})
+
+    def test_pair_connector_attaches_its_findings(self):
+        self.assertLessEqual({"match.json", "review.html", "scan-match-ready.json", "findings.geojson"},
+                             self.picked("pair", {"match.json", "review.html", "scan-match-ready.json", "findings.geojson"}))

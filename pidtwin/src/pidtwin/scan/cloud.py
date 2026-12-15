@@ -31,18 +31,37 @@ def read_cloud(path):
     raise ValueError(f"unsupported point cloud format {suffix!r}; use one of {', '.join(SUFFIXES)}")
 
 
-def write_las(path, xyz, rgb=None, intensity=None):
+def write_las(path, xyz, rgb=None, intensity=None, classification=None, point_source_id=None, vlrs=()):
+    """vlrs: VLRs to copy into the file, such as a scan's coordinate system (crs_vlrs)."""
     import laspy
     header = laspy.LasHeader(point_format=7 if rgb is not None else 6, version="1.4")
     header.offsets = np.floor(xyz.min(0))
     header.scales = np.array([0.001, 0.001, 0.001])
+    for v in vlrs:
+        header.vlrs.append(v)
+        if v.record_id == 2112:
+            header.global_encoding.wkt = True
     las = laspy.LasData(header)
     las.x, las.y, las.z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     if rgb is not None:
         las.red, las.green, las.blue = (rgb.astype(np.uint16).T * 257)
     if intensity is not None:
         las.intensity = np.clip(intensity * 65535, 0, 65535).astype(np.uint16)
+    if classification is not None:
+        las.classification = np.asarray(classification, np.uint8)
+    if point_source_id is not None:
+        las.point_source_id = np.asarray(point_source_id, np.uint16)
     las.write(str(path))
+
+
+def crs_vlrs(path):
+    """The VLRs that carry a LAS/LAZ file's coordinate system (WKT, GeoTIFF keys); [] for other formats."""
+    path = Path(path)
+    if path.suffix.lower() not in (".las", ".laz"):
+        return []
+    import laspy
+    with laspy.open(str(path)) as f:
+        return [v for v in f.header.vlrs if v.record_id in (2112, 34735, 34736, 34737)]
 
 
 def _read_las(path):
@@ -144,6 +163,33 @@ def point_count(path):
     if suffix == ".e57":
         from .e57 import stations
         return sum(s["point_count"] for s in stations(path))
+    return None
+
+
+# how the Spatial Data Portal reads a cloud's EPSG code from its WKT: the last EPSG authority
+_EPSG_IN_WKT = re.compile(r'(?:AUTHORITY|ID)\[\s*"EPSG"\s*,\s*"?(\d+)"?\s*\]', re.I)
+
+
+def epsg(path):
+    """EPSG code of a LAS/LAZ file's coordinate system, from its WKT or else its GeoTIFF keys (projected,
+    then geographic). None for other formats, or for a file that declares none."""
+    path = Path(path)
+    if path.suffix.lower() not in (".las", ".laz"):
+        return None
+    import laspy
+    with laspy.open(str(path)) as f:
+        vlrs = [*f.header.vlrs, *(getattr(f.header, "evlrs", None) or [])]
+    for v in vlrs:
+        wkt = getattr(v, "string", None)
+        wkt = wkt.decode("utf-8", "replace") if isinstance(wkt, bytes) else wkt
+        codes = _EPSG_IN_WKT.findall(wkt) if isinstance(wkt, str) else []
+        if codes:
+            return int(codes[-1])
+    for key_id in (3072, 2048):  # ProjectedCSTypeGeoKey, GeographicTypeGeoKey
+        for v in vlrs:
+            for k in getattr(v, "geo_keys", None) or []:
+                if k.id == key_id and k.value_offset not in (0, 32767):  # 32767: user-defined
+                    return int(k.value_offset)
     return None
 
 
@@ -251,14 +297,15 @@ def write_ply(path, cloud):
     return path
 
 
-def voxel_downsample(cloud, voxel):
+def voxel_downsample(cloud, voxel, return_inverse=False):
     """One point per `voxel`-metre cube: mean position, intensity and normal; colour of one member.
+    With return_inverse, also the index of each input point's voxel in the output.
 
     Averaging inside the voxel is what makes millimetre-scale range noise harmless for cylinder
     fitting; picking a representative point instead would keep it.
     """
     if not voxel or not len(cloud):
-        return cloud
+        return (cloud, np.arange(len(cloud))) if return_inverse else cloud
     key = np.floor(cloud.xyz / voxel).astype(np.int64)
     key -= key.min(0)
     span = key.max(0) + 1
@@ -274,4 +321,4 @@ def voxel_downsample(cloud, voxel):
     if cloud.normal is not None:
         nrm = mean(cloud.normal)
         out.normal = (nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)).astype(np.float32)
-    return out
+    return (out, inv.ravel()) if return_inverse else out

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 CONTENT_TYPES = {".json": "application/json", ".png": "image/png", ".xml": "application/xml",
-                 ".txt": "text/plain", ".dot": "text/vnd.graphviz"}
+                 ".txt": "text/plain", ".dot": "text/vnd.graphviz", ".geojson": "application/geo+json"}
 
 
 def _encode(data):

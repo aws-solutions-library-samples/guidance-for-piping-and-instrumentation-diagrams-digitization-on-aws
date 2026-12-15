@@ -88,6 +88,65 @@
                 "filter": {
                   "fileNameRegex": "(match\\.json|review\\.html|scan-match-ready\\.json)$"
                 }
+              },
+              {
+                "uri": "${response.matchPrefix}",
+                "filter": {
+                  "fileNameRegex": "^findings\\.geojson$"
+                },
+                "presentation": {
+                  "title": "Scan vs P&ID",
+                  "layers": [
+                    {
+                      "id": "matched",
+                      "label": "Matched to the P&ID",
+                      "visible": true,
+                      "color": "#2ca02c",
+                      "filter": { "properties": { "match": "matched", "feature_type": { "$ne": "pipe" } } },
+                      "draw": { "box": { "property": "box", "style": "outline" } },
+                      "fields": ["id", "type", "tag", "pid"],
+                      "summary": "{count} items matched"
+                    },
+                    {
+                      "id": "not-on-pid",
+                      "label": "Not on the P&ID",
+                      "visible": true,
+                      "color": "#d62728",
+                      "filter": { "properties": { "match": "not on the P&ID", "feature_type": { "$ne": "pipe" } } },
+                      "draw": { "box": { "property": "box", "style": "solid" } },
+                      "fields": ["id", "type", "tag"],
+                      "summary": "{count} scan items with no P&ID counterpart"
+                    },
+                    {
+                      "id": "unresolved",
+                      "label": "Unresolved",
+                      "visible": false,
+                      "color": "#ff9f0a",
+                      "filter": { "properties": { "match": "unresolved", "feature_type": { "$ne": "pipe" } } },
+                      "draw": { "box": { "property": "box", "style": "outline" } },
+                      "fields": ["id", "type", "tag"],
+                      "summary": "{count} items the match could not place"
+                    },
+                    {
+                      "id": "pipes-matched",
+                      "label": "Pipes on the P&ID",
+                      "visible": true,
+                      "color": "#1f77b4",
+                      "filter": { "properties": { "match": "matched", "feature_type": "pipe" } },
+                      "fields": ["id", "nominal_size", "pid"],
+                      "summary": "{count} pipe segments matched"
+                    },
+                    {
+                      "id": "pipes-other",
+                      "label": "Other pipes",
+                      "visible": false,
+                      "color": "#7f7f7f",
+                      "filter": { "properties": { "match": { "$ne": "matched" }, "feature_type": "pipe" } },
+                      "fields": ["id", "nominal_size", "match"],
+                      "summary": "{count} pipe segments not matched"
+                    }
+                  ]
+                }
               }
             ]
           }

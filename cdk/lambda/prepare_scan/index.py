@@ -17,6 +17,9 @@ config.plantGraph picks the P&ID side:
 
 config.photoFirst.enabled works one area of an E57 scan with panoramas from its photos; it needs
 config.photoFirst.box, [xmin, ymin, zmin, xmax, ymax, zmax] in the scan's site metres.
+
+config.epsg names the EPSG code of a scan that declares none, for findings.geojson (null: no findings
+for such a scan). config.items picks whose items the scene graph takes (pidtwin.scan.model).
 """
 import copy
 import json
@@ -39,6 +42,7 @@ OUTPUT_BUCKET = os.environ["OUTPUT_BUCKET"]
 SOURCE_BUCKETS = json.loads(os.environ.get("SOURCE_BUCKETS") or "[]") or [INPUT_BUCKET]
 DEFAULT_CONFIG = json.loads(os.environ["DEFAULT_CONFIG"])
 ALLOWED_MODEL_IDS = json.loads(os.environ["ALLOWED_MODEL_IDS"])
+MODEL_ENDPOINT = os.environ.get("SCAN_MODEL_ENDPOINT", "")  # scan.model.endpointName, or none
 MAX_INPUT_BYTES = int(os.environ.get("MAX_SCAN_MB", "4096")) * 1024 * 1024
 
 
@@ -69,6 +73,14 @@ def check_config(cfg):
     pf = cfg.get("photoFirst") or {}
     if pf.get("enabled"):
         check_photo_first(pf)
+    items = cfg.get("items")
+    if items not in (None, "pipeline", "model", "both"):
+        raise InputError('items must be null, "pipeline", "model" or "both"')
+    if items in ("model", "both") and not MODEL_ENDPOINT:
+        raise InputError(f'items "{items}" needs a point segmentation model: set scan.model.endpointName')
+    epsg = cfg.get("epsg")
+    if epsg is not None and (isinstance(epsg, bool) or not isinstance(epsg, int) or not 0 < epsg < 1_000_000):
+        raise InputError("epsg must be null or an EPSG code, such as 32615")
     return cfg
 
 

@@ -313,8 +313,17 @@ class Job(unittest.TestCase):
     def test_segment_only_writes_the_scene_graph_and_points(self):
         summary, out = self.run_job(self._cloud(plant=False))
         self.assertEqual(sorted(p.name for p in out.iterdir()),
-                         ["issues.json", "scene.graph.json", "scene.points.npz"])
+                         ["findings.geojson", "issues.json", "scan.classified.laz", "scene.graph.json", "scene.points.npz"])
         self.assertIsNone(summary["match"])
+        # the test cloud declares no coordinate system and the run names none: findings without a crs
+        self.assertIsNone(summary["epsg"])
+        self.assertNotIn("crs", json.loads((out / "findings.geojson").read_text()))
+        # the classified copy: every point of the scan; this bare scene has no items, so all unclassified
+        import laspy
+        from pidtwin.scan.findings import UNCLASSIFIED
+        las = laspy.read(str(out / "scan.classified.laz"))
+        self.assertEqual(len(las.points), summary["points"])
+        self.assertEqual(set(np.asarray(las.classification).tolist()), {UNCLASSIFIED})
         self.assertEqual((summary["usd"], summary["model_id"]), (0.0, None))
         self.assertGreater(summary["points"], summary["working_points"])  # downsampled
         info = np.load(out / "scene.points.npz", allow_pickle=True)

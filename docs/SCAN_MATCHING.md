@@ -19,6 +19,9 @@ There are two ways to build the scan side, picked by what the scan carries:
   site this found every pump the geometry path missed, and it is the only path that reads tags
   reliably. See [Photo-first](#photo-first).
 
+On either path, a point segmentation model of your own can supply the items instead, or confirm the
+pipeline's. See [Bring your own segmentation model](SCAN_MODEL.md).
+
 ## Table of contents
 
 - [How it works](#how-it-works)
@@ -144,6 +147,8 @@ per-run ones under `config`.
 | `photoFirst.surveyModelId` | `us.openai.gpt-6.1-sol` | Model that reads and re-reads tag plates. |
 | `photoFirst.surveyPanoramas` | `15` | Panoramas the tag survey reads, spread over the area (1 to 100). |
 | `photoFirst.photoCheck` | `true` | Ask `boxModelId` which item a sign labels when distance leaves it open. |
+| `model`, `items` | `null` | Your own point segmentation model, and whose items a scan uses. See [Bring your own segmentation model](SCAN_MODEL.md#configuration). |
+| `epsg` | `null` | EPSG code of the scans' coordinates, for scans that declare none; a scan's own code wins. `findings.geojson` carries it, and the Spatial Data Portal draws the findings only in the scan's EPSG system. |
 
 The photo-first models must be in `digitization.allowedModelIds` too. With photo-first, the session
 downloads the whole E57 file (panoramas included), so `maxScanMb` must cover it - a site export
@@ -197,6 +202,8 @@ Under `s3://<output bucket>/<execution name>/`:
 | `scan/scene.graph.json` | The scene graph: components with positions in metres, pipes with nominal sizes, types, DEXPI classes and any tags read. |
 | `scan/scene.points.npz` | The working points (indices into the cloud) and the node id of each, for checking the segmentation (geometry path). |
 | `scan/issues.json` | Graph rule violations in the scene graph. |
+| `scan/<name>.classified.laz` | The whole scan with each point's LAS class (`pidtwin.scan.findings.CLASS_CODES`) and item number (point source id), for [viewing the segmentation](SDMA_CONNECTOR.md#findings-in-the-viewer) (geometry path). |
+| `scan/findings.geojson` | The scene graph's items (points, each with a box) and pipes (lines), and with a match, each one's match status, for the [Spatial Data Portal's point cloud viewer](SDMA_CONNECTOR.md#findings-in-the-viewer). In the scan's EPSG system, or `scan.epsg`; with neither it has no `crs`, and the viewer does not draw it. |
 | `scan/classify.json` | Per-component model answers, token usage and cost (geometry path). |
 | `scan/photofirst.json` | Photo-first report: items found, how each was attached, items dropped as rarely seen, labelled shells, each tag's outcome and the cost per step. |
 | `scan/boxes.json` | Every view the items came from, with its boxes (photo-first). |

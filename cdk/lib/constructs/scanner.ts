@@ -82,10 +82,21 @@ export class ScanConstruct extends Construct {
         MAX_SCAN_MB: String(props.scan.maxScanMb),
         MAX_SCAN_POINTS: String(props.scan.maxScanPoints),
         HEARTBEAT_SECONDS: String(props.heartbeatSeconds),
+        // your own point segmentation model, if any (pidtwin.scan.model.AsyncEndpoint); requests and
+        // responses pass through model-io/ in the output bucket
+        SCAN_MODEL: JSON.stringify(props.scan.model.endpointName ? props.scan.model : {}),
         LOG_LEVEL: 'INFO',
         ...userAgentEnvironment(),
       },
     });
+    if (props.scan.model.endpointName) {
+      this.runtime.role.addToPrincipalPolicy(new iam.PolicyStatement({
+        sid: 'InvokeSegmentationModel',
+        actions: ['sagemaker:InvokeEndpointAsync'],
+        // endpoint ARNs are lower case
+        resources: [`arn:${stack.partition}:sagemaker:${stack.region}:${stack.account}:endpoint/${props.scan.model.endpointName.toLowerCase()}`],
+      }));
+    }
     props.outputBucket.grantReadWrite(this.runtime.role);
     props.inputBucket.grantRead(this.runtime.role);
     this.grantSdmaRead(this.runtime.role, props);
@@ -146,11 +157,14 @@ export class ScanConstruct extends Construct {
         DEFAULT_CONFIG: JSON.stringify(scanDefaults(props.scan)),
         ALLOWED_MODEL_IDS: JSON.stringify(props.allowedModelIds),
         MAX_SCAN_MB: String(props.scan.maxScanMb),
+        SCAN_MODEL_ENDPOINT: props.scan.model.endpointName ?? '',
       },
     });
     props.inputBucket.grantRead(prepareScan);
     props.outputBucket.grantReadWrite(prepareScan); // also lists plant.graph.json for "latest"
     this.grantSdmaRead(prepareScan.role!, props);
+
+    if (props.scan.model.endpointName) this.modelEndpointRole(props);
 
     const dispatchScan = make('DispatchScan', 'dispatch_scan', false, {
       description: 'Starts the AgentCore Runtime session for one scan and returns',
@@ -175,6 +189,47 @@ export class ScanConstruct extends Construct {
     new cdk.CfnOutput(this, 'ScannerRuntimeArn', {
       value: this.runtime.agentRuntimeArn,
       description: 'AgentCore Runtime that segments and matches one scan per session',
+    });
+  }
+
+  /**
+   * The role your point segmentation model's endpoint runs as (pidtwin scan model deploy reads it from the
+   * outputs): it reads model-io/ (its model archive and the scans' requests) and writes only its responses.
+   */
+  private modelEndpointRole(props: ScanConstructProps) {
+    const stack = cdk.Stack.of(this);
+    const role = new iam.Role(this, 'ModelEndpointRole', {
+      assumedBy: new iam.ServicePrincipal('sagemaker.amazonaws.com'),
+      description: `Runs the scan segmentation model endpoint ${props.scan.model.endpointName}`,
+    });
+    props.outputBucket.grantRead(role, 'model-io/*');
+    props.outputBucket.grantPut(role, 'model-io/out/*');
+    props.outputBucket.grantPut(role, 'model-io/failed/*');
+    // the public PyTorch inference image (AWS Deep Learning Containers)
+    role.addToPolicy(new iam.PolicyStatement({ actions: ['ecr:GetAuthorizationToken'], resources: ['*'] }));
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchCheckLayerAvailability'],
+      resources: [`arn:${stack.partition}:ecr:${stack.region}:763104351884:repository/pytorch-inference`],
+    }));
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
+      resources: [`arn:${stack.partition}:logs:${stack.region}:${stack.account}:log-group:/aws/sagemaker/Endpoints/*`],
+    }));
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['cloudwatch:PutMetricData'], resources: ['*'],
+      conditions: { StringEquals: { 'cloudwatch:namespace': ['/aws/sagemaker/Endpoints', 'AWS/SageMaker'] } },
+    }));
+    NagSuppressions.addResourceSuppressions(role, [{
+      id: 'AwsSolutions-IAM5',
+      reason: 'model-io/ objects in the output bucket and its key (CDK grants); ecr:GetAuthorizationToken and '
+        + 'cloudwatch:PutMetricData take no resource (the latter is limited by namespace); the endpoint\'s own log groups',
+    }], true);
+    new cdk.CfnOutput(stack, 'ScanModelRoleArn', {
+      value: role.roleArn, description: 'Execution role for the scan segmentation model endpoint (pidtwin scan model deploy)',
+    });
+    new cdk.CfnOutput(stack, 'ScanModelIoUri', {
+      value: `s3://${props.outputBucket.bucketName}/model-io/`,
+      description: 'Where the scan model endpoint finds its archive and requests, and writes its responses',
     });
   }
 
