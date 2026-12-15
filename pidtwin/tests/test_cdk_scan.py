@@ -39,7 +39,8 @@ def synth(scan_config):
         " description: stackDescription() });"
         "console.log(JSON.stringify(Template.fromStack(stack).toJSON()));"
     )
-    r = subprocess.run([str(TS_NODE), "-T", "-e", script], cwd=CDK, capture_output=True, text=True)
+    # no shell, and an argument list of the repo's ts-node and a fixed script
+    r = subprocess.run([str(TS_NODE), "-T", "-e", script], cwd=CDK, capture_output=True, text=True)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
     if r.returncode != 0:
         raise AssertionError(r.stderr[-4000:])
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -69,7 +70,8 @@ def synth_sdma(scan_enabled, deadline=("", "")):
         " runtime: d.runtime });"
         "console.log(JSON.stringify(Template.fromStack(s).toJSON()));"
     )
-    r = subprocess.run([str(TS_NODE), "-T", "-e", script], cwd=CDK, capture_output=True, text=True)
+    # no shell, and an argument list of the repo's ts-node and a fixed script
+    r = subprocess.run([str(TS_NODE), "-T", "-e", script], cwd=CDK, capture_output=True, text=True)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
     if r.returncode != 0:
         raise AssertionError(r.stderr[-4000:])
     return json.loads(r.stdout.strip().splitlines()[-1])

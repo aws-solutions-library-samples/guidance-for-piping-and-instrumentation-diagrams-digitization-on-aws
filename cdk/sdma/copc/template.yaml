@@ -37,7 +37,7 @@ parameterDefinitions:
     default: ""
   - name: CondaPackages
     type: STRING
-    default: untwine python
+    default: untwine=1.5.1 python=3.12
 
 steps:
   - name: ConvertToCopc

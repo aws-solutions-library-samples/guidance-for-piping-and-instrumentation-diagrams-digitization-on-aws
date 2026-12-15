@@ -16,7 +16,7 @@ digitize = ["boto3", "pillow>=10.1", "strands-agents"]
 # PDF P&IDs (pidtwin.digitize.pdf)
 pdf = ["pypdfium2"]
 # point clouds: synthetic scans, segmentation, E57 input (pidtwin.scan); [e57] adds pye57, used only to write E57 files
-scan = ["numpy>=1.26", "scipy>=1.11", "laspy[lazrs]>=2.5", "pillow>=10.1"]
+scan = ["numpy>=1.26", "scipy>=1.11", "laspy[lazrs]>=2.5", "pillow>=10.1", "defusedxml>=0.7"]
 e57 = ["pye57"]
 # unit tests (python -m unittest discover tests)
 test = ["defusedxml", "bedrock-agentcore", "xxhash>=3.4"]

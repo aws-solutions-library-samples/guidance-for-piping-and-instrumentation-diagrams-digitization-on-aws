@@ -88,9 +88,10 @@ class TestDecoder(unittest.TestCase):
     """The bit-packed field types; real exports and pye57's writer mostly use whole bytes."""
 
     def field(self, **attrs):
-        import xml.etree.ElementTree as ET
+        from defusedxml.ElementTree import fromstring
         from pidtwin.scan.e57 import _Field
-        return _Field(ET.Element("{http://www.astm.org/COMMIT/E57/2010-e57-v1.0}f", attrs), {})
+        a = " ".join(f'{k}="{v}"' for k, v in attrs.items())
+        return _Field(fromstring(f'<f xmlns="http://www.astm.org/COMMIT/E57/2010-e57-v1.0" {a}/>'), {})
 
     def test_scaled_integer_records_straddling_packets(self):
         f = self.field(type="ScaledInteger", minimum="-1000", maximum="1000", scale="0.001", offset="5")

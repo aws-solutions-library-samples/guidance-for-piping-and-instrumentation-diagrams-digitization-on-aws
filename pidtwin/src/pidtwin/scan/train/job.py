@@ -30,8 +30,9 @@ PRETRAINED = Path(os.environ.get("SM_CHANNEL_PRETRAIN", "/opt/ml/input/data/pret
 EXP = Path("/opt/ml/exp")
 CLASSES = ["ground", "structure", "pipe", "valve", "instrument", "pump", "vessel"]   # train.CLASSES
 
-PIP = ["spconv-cu124==2.3.8", "timm", "addict", "einops", "tensorboardx", "yapf", "termcolor", "plyfile",
-       "peft==0.15.2", "transformers==4.50.3", "wandb", "ftfy", "regex", "packaging", "scipy"]
+PIP = ["spconv-cu124==2.3.8", "timm==1.0.32", "addict==2.4.0", "einops==0.8.2", "tensorboardx==2.6.5",
+       "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.1.5", "peft==0.15.2", "transformers==4.50.3",
+       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10", "packaging==26.4", "scipy==1.17.1"]
 PYG = "https://data.pyg.org/whl/torch-2.5.0+cu124.html"
 
 MODELS_INIT = '''from .builder import build_model
@@ -183,12 +184,13 @@ def semseg_cfg(a, weight):
 
 def sh(*cmd, cwd=None, env=None):
     print("+", " ".join(map(str, cmd)), flush=True)
-    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)
+    # no shell, and an argument list of the job's own commands
+    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
 
 
 def setup():
     sh(sys.executable, "-m", "pip", "install", "-q", *PIP)
-    sh(sys.executable, "-m", "pip", "install", "-q", "torch-scatter", "torch-cluster", "-f", PYG)
+    sh(sys.executable, "-m", "pip", "install", "-q", "torch-scatter==2.1.2+pt25cu124", "torch-cluster==1.6.3+pt25cu124", "-f", PYG)
     env = dict(os.environ, TORCH_CUDA_ARCH_LIST="8.6;8.9", MAX_JOBS="4")  # A10G (ml.g5), L4 (ml.g6)
     sh(sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "./libs/pointops", cwd=POINTCEPT, env=env)
     (POINTCEPT / "pointcept/models/__init__.py").write_text(MODELS_INIT)

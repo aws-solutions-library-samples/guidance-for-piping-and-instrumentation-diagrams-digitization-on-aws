@@ -44,10 +44,21 @@ def _add_bytes(tar, name, data):
     tar.addfile(info, io.BytesIO(data))
 
 
+def pointcept_archive(commit=POINTCEPT_COMMIT):
+    """The GitHub tarball of Pointcept at commit, over HTTPS only: the opener has no handler for
+    file:, ftp: or plain http:, so neither the URL nor a redirect can reach anything else."""
+    opener = urllib.request.OpenerDirector()
+    for h in (urllib.request.HTTPSHandler(), urllib.request.HTTPRedirectHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(h)
+    with opener.open(POINTCEPT_URL.format(commit=commit), timeout=120) as r:
+        return r.read()
+
+
 def pointcept_sources(commit=POINTCEPT_COMMIT, archive=None):
     """{path: bytes} of Pointcept's pointcept/ Python package and its licence, at commit. archive: a
     local copy of the GitHub tarball (for offline use); otherwise it is downloaded."""
-    raw = Path(archive).read_bytes() if archive else urllib.request.urlopen(POINTCEPT_URL.format(commit=commit)).read()
+    raw = Path(archive).read_bytes() if archive else pointcept_archive(commit)
     out = {}
     with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
         for m in tar.getmembers():

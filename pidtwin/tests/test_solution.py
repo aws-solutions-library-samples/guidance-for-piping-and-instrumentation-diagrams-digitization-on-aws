@@ -59,7 +59,8 @@ def sent_user_agent(client, call="get_caller_identity", **params):
 def signed_session():
     """A session with dummy credentials: enough to sign, nothing is ever sent."""
     import boto3
-    return boto3.Session(aws_access_key_id="AKIAIOSFODNN7EXAMPLE",
+    # placeholder credentials: the session signs requests and sends none
+    return boto3.Session(aws_access_key_id="AKIAIOSFODNN7EXAMPLE",  # nosec B106
                          aws_secret_access_key="test-secret-not-a-real-key", region_name="us-east-1")
 
 
@@ -243,7 +244,8 @@ class StackDescriptionTest(unittest.TestCase):
                 "    raise AssertionError('stack_description must refuse to build an uncountable description')\n")
             env = dict(os.environ)
             env.pop("USER_AGENT_STRING", None)
-            r = subprocess.run([sys.executable, "-c", script, str(pkg)], capture_output=True, text=True, env=env)
+            # no shell, and an argument list of this interpreter, a fixed script and a temp dir
+            r = subprocess.run([sys.executable, "-c", script, str(pkg)], capture_output=True, text=True, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
         self.assertEqual(r.returncode, 0, f"{r.stdout}\n{r.stderr}")
         self.assertIn("OK", r.stdout)
         self.assertIn("no 'solution' block", r.stderr)
@@ -258,7 +260,8 @@ class StackDescriptionTest(unittest.TestCase):
             " catch { return null; } }).filter((x) => x !== null);"
             "console.log(JSON.stringify({bare: s.stackDescription(), network: s.stackDescription('network', 'network'),"
             " blank: s.stackDescription('   '), token: s.userAgentString(), env: s.userAgentEnvironment(), bad}));")
-        r = subprocess.run([str(CDK / "node_modules" / ".bin" / "ts-node"), "-T", "-e", script],
+        # no shell, and an argument list of the repo's ts-node and a fixed script
+        r = subprocess.run([str(CDK / "node_modules" / ".bin" / "ts-node"), "-T", "-e", script],  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
                            cwd=CDK, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ts = json.loads(r.stdout)

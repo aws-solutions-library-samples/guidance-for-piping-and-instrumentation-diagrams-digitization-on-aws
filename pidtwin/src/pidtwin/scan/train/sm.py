@@ -18,7 +18,6 @@ import io
 import json
 import tarfile
 import time
-import urllib.request
 from pathlib import Path
 
 PREFIX = "pidtwin-pointseg"
@@ -81,9 +80,8 @@ def create_role(session=None):
 
 def _tar_source(pointcept_archive=None):
     """job.py and the whole Pointcept checkout (its libs/ too, which the job builds) under Pointcept/."""
-    from ..serve import POINTCEPT_COMMIT, POINTCEPT_URL
-    raw = (Path(pointcept_archive).read_bytes() if pointcept_archive
-           else urllib.request.urlopen(POINTCEPT_URL.format(commit=POINTCEPT_COMMIT)).read())
+    from ..serve import pointcept_archive as download
+    raw = Path(pointcept_archive).read_bytes() if pointcept_archive else download()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as out, tarfile.open(fileobj=io.BytesIO(raw)) as src:
         out.add(Path(__file__).with_name("job.py"), arcname="job.py")

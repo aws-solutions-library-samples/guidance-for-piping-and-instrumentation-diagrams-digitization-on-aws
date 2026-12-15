@@ -31,7 +31,15 @@ def model_fn(model_dir):
     import pointcept.models.point_transformer_v3.point_transformer_v3m2_sonata  # noqa: F401 (registers PT-v3m2)
     cfg = json.load(open(os.path.join(model_dir, "model.json")))
     model = build_model(cfg["model"])
-    ckpt = torch.load(os.path.join(model_dir, "model.pth"), map_location="cpu", weights_only=False)
+    # tensors and plain values only, so a checkpoint cannot run code; Pointcept also saves its best
+    # metric as a numpy scalar, so those types are allowed too
+    try:
+        from numpy._core.multiarray import scalar
+    except ImportError:                                   # numpy < 2
+        from numpy.core.multiarray import scalar
+    torch.serialization.add_safe_globals(
+        [np.dtype, scalar] + [type(np.dtype(t)) for t in (np.float64, np.float32, np.int64, np.int32)])
+    ckpt = torch.load(os.path.join(model_dir, "model.pth"), map_location="cpu", weights_only=True)
     state = ckpt.get("state_dict", ckpt)
     model.load_state_dict({k.removeprefix("module."): v for k, v in state.items()}, strict=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"

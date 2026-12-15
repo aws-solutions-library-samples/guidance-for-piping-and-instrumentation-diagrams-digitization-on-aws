@@ -209,7 +209,7 @@ class Match(unittest.TestCase):
         self.assertGreaterEqual(hits / total, 0.6)
 
     def test_review_page_embeds_report_and_fixes(self):
-        import re, tempfile
+        import base64, re, tempfile
         from pidtwin.match.review import build_page
         scene, truth = simulate(self.pid, seed=0)
         rep = match(scene, self.pid)
@@ -223,18 +223,19 @@ class Match(unittest.TestCase):
 
     def test_review_page_embeds_s3_sheet_images(self):
         """Pages written in AWS are downloaded or opened away from the sheet images: embed them."""
-        import re, tempfile
+        import base64, re, tempfile
         from pidtwin.match.review import build_page
         scene, _ = simulate(self.pid, seed=0)
         rep = match(scene, self.pid)
         pid = self.pid.model_copy(deep=True)
-        pid.sheets = [{**(pid.sheets[0] if pid.sheets else {"id": "a"}), "image": "s3://out/run/pages/a.png"}]
+        uri = "s3://amzn-s3-demo-output-bucket/run/pages/a.png"
+        pid.sheets = [{**(pid.sheets[0] if pid.sheets else {"id": "a"}), "image": uri}]
         sid = pid.sheets[0]["id"]
         with tempfile.TemporaryDirectory() as d:
             html = build_page(rep, scene, pid, Path(d) / "r.html", load_image=lambda uri: b"PNG:" + uri.encode()).read_text()
             bare = build_page(rep, scene, pid, Path(d) / "b.html").read_text()
         images = json.loads(re.search(r"const D = (.*?);\nconst fixes", html, re.S).group(1))["images"]
-        self.assertEqual(images, {sid: "data:image/png;base64,UE5HOnMzOi8vb3V0L3J1bi9wYWdlcy9hLnBuZw=="})
+        self.assertEqual(images, {sid: "data:image/png;base64," + base64.b64encode(b"PNG:" + uri.encode()).decode()})
         self.assertEqual(json.loads(re.search(r"const D = (.*?);\nconst fixes", bare, re.S).group(1))["images"], {})
 
     def test_fixes_are_respected(self):

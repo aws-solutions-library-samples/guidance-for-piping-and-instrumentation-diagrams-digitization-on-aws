@@ -23,10 +23,10 @@ Quirks seen in real exports, all handled here:
 """
 import re
 import struct
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+from defusedxml.ElementTree import fromstring as parse_xml   # an E57 is an upload: no entities, no DTDs
 
 from .cloud import Cloud, voxel_downsample
 
@@ -56,7 +56,7 @@ def _xml(path):
         text = _logical(f, xmloff, xmllen).decode("utf-8")
     # extension fields are named by their prefix (nor:normalX), which ElementTree does not keep
     prefixes = {uri: p for p, uri in re.findall(r'xmlns:([\w.-]+)="([^"]+)"', text)}
-    return ET.fromstring(text), prefixes
+    return parse_xml(text), prefixes
 
 
 def xml_root(path):

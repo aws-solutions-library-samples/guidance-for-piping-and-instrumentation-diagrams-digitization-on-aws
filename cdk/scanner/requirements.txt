@@ -1,7 +1,9 @@
-bedrock-agentcore>=1.25
-boto3>=1.40
-pydantic>=2
-numpy>=1.26
-scipy>=1.11
-laspy[lazrs]>=2.5
-pillow>=10.1
+bedrock-agentcore==1.30.0
+boto3==1.45.1
+pydantic==2.14.4
+numpy==2.2.6
+scipy==1.16.3
+laspy[lazrs]==2.7.0
+lazrs==0.8.2
+pillow==12.2.0
+defusedxml==0.7.1
