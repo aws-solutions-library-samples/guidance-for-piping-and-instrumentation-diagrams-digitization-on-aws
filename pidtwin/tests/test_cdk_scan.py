@@ -200,7 +200,8 @@ class ScanStack(unittest.TestCase):
         policies = json.dumps([v for v in t["Resources"].values() if v["Type"] == "AWS::IAM::Policy"])
         self.assertIn("sagemaker:InvokeEndpointAsync", policies)
         self.assertIn("endpoint/seg-net", policies)               # endpoint ARNs are lower case
-        off = synth({"enabled": True})
+        off = synth({"enabled": True, "items": None,       # explicit, whatever the local config.json sets
+                     "model": {"endpointName": None, "voxel": 0.03, "timeoutMinutes": 60}})
         self.assertNotIn("sagemaker:InvokeEndpointAsync", json.dumps(off))
 
     def test_model_items_without_a_model_are_rejected(self):
