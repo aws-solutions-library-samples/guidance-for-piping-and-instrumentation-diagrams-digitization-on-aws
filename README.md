@@ -411,23 +411,11 @@ From `cdk/`, `npm test` type-checks the CDK app and runs the same tests.
 ```bash
 cd cdk
 cdk destroy PNIDDigitization            # application: buckets (emptied), runtime, Lambdas, workflow
-# wait until AgentCore has released its network interfaces (up to 8 hours), then:
 cdk destroy PNIDDigitization-Network    # VPC, subnets, endpoints
 ```
 
 The input and output buckets are emptied and deleted with the application stack, and so are its
 log groups.
-
-AgentCore can keep the runtime's network interfaces in the subnets for up to 8 hours after the
-runtime is deleted. That is why the network is a separate stack. The application stack always
-deletes cleanly, and the network stack can be deleted once the interfaces are gone. If you delete
-it too early, it ends in `DELETE_FAILED`; run `cdk destroy PNIDDigitization-Network` again later.
-To check whether the interfaces are gone:
-
-```bash
-aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<VpcId> Name=interface-type,Values=agentic_ai \
-  --query 'length(NetworkInterfaces)'
-```
 
 CloudWatch log groups that AgentCore creates for the runtime
 (`/aws/bedrock-agentcore/runtimes/...`) are not part of the stack. Delete them yourself if you no
