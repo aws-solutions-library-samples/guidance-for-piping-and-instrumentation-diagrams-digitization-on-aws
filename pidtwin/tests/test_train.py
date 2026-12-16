@@ -110,14 +110,19 @@ class CopcJob(unittest.TestCase):
     """cdk/sdma/copc/template.yaml's HasCrs: standard library only, so the job's environment stays small."""
 
     def test_has_crs_reads_the_las_header(self):
-        import subprocess
+        import ast
+        import runpy
         import sys
+        from unittest import mock
         import yaml
         import laspy
         from pidtwin.scan.cloud import write_las
         job = yaml.safe_load((Path(__file__).resolve().parents[2] / "cdk" / "sdma" / "copc" / "template.yaml").read_text())
         files = {f["name"]: f["data"] for f in job["steps"][0]["script"]["embeddedFiles"]}
-        self.assertNotIn("laspy", files["HasCrs"])
+        imported = {(n.module if isinstance(n, ast.ImportFrom) else a.name).split(".")[0]
+                    for n in ast.walk(ast.parse(files["HasCrs"])) if isinstance(n, (ast.Import, ast.ImportFrom))
+                    for a in n.names}
+        self.assertLessEqual(imported, set(sys.stdlib_module_names))
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / "has_crs.py").write_text(files["HasCrs"])
@@ -126,6 +131,8 @@ class CopcJob(unittest.TestCase):
             las.header.global_encoding.wkt = True
             las.vlrs.append(laspy.vlrs.known.WktCoordinateSystemVlr('PROJCS["x",AUTHORITY["EPSG","32615"]]'))
             las.write(str(d / "utm.laz"))
-            # no shell, and an argument list of this interpreter and temp files
-            run = lambda f: subprocess.run([sys.executable, "-I", str(d / "has_crs.py"), str(d / f)]).returncode  # nosec B603 nosemgrep
+            def run(f):                                        # the script's exit status, run in-process
+                with mock.patch.object(sys, "argv", [str(d / "has_crs.py"), str(d / f)]), self.assertRaises(SystemExit) as e:
+                    runpy.run_path(str(d / "has_crs.py"), run_name="__main__")
+                return e.exception.code
             self.assertEqual((run("utm.laz"), run("plain.laz")), (0, 1))

@@ -30,9 +30,11 @@ PRETRAINED = Path(os.environ.get("SM_CHANNEL_PRETRAIN", "/opt/ml/input/data/pret
 EXP = Path("/opt/ml/exp")
 CLASSES = ["ground", "structure", "pipe", "valve", "instrument", "pump", "vessel"]   # train.CLASSES
 
+# versions that keep the image's numpy 1.26.4, which its sagemaker and numba packages need (plyfile
+# 1.1 needs numpy 2); scipy and packaging come with the image (IMAGE in sm.py), pinned by its tag
 PIP = ["spconv-cu124==2.3.8", "timm==1.0.32", "addict==2.4.0", "einops==0.8.2", "tensorboardx==2.6.5",
-       "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.1.5", "peft==0.15.2", "transformers==4.50.3",
-       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10", "packaging==26.4", "scipy==1.17.1"]
+       "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.0.3", "peft==0.15.2", "transformers==4.50.3",
+       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10"]
 PYG = "https://data.pyg.org/whl/torch-2.5.0+cu124.html"
 
 MODELS_INIT = '''from .builder import build_model
@@ -182,17 +184,29 @@ def semseg_cfg(a, weight):
     )
 
 
-def sh(*cmd, cwd=None, env=None):
-    print("+", " ".join(map(str, cmd)), flush=True)
-    # no shell, and an argument list of the job's own commands
-    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)  # nosec B603 nosemgrep
+def _env(env):
+    """env, with this interpreter's directory first on PATH, so "python" is the image's own Python."""
+    env = dict(env or os.environ)
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    return env
+
+
+def pip_install(*args, cwd=None, env=None):
+    print("+ pip install", " ".join(map(str, args)), flush=True)
+    subprocess.run(["python", "-m", "pip", "install", "-q", *map(str, args)], check=True, cwd=cwd, env=_env(env))  # nosec B603 B607
+
+
+def train(*args, env=None):
+    """Pointcept's tools/train.py, from the Pointcept checkout."""
+    print("+ tools/train.py", " ".join(map(str, args)), flush=True)
+    subprocess.run(["python", "tools/train.py", *map(str, args)], check=True, cwd=POINTCEPT, env=_env(env))  # nosec B603 B607
 
 
 def setup():
-    sh(sys.executable, "-m", "pip", "install", "-q", *PIP)
-    sh(sys.executable, "-m", "pip", "install", "-q", "torch-scatter==2.1.2+pt25cu124", "torch-cluster==1.6.3+pt25cu124", "-f", PYG)
+    pip_install(*PIP)
+    pip_install("torch-scatter==2.1.2+pt25cu124", "torch-cluster==1.6.3+pt25cu124", "-f", PYG)
     env = dict(os.environ, TORCH_CUDA_ARCH_LIST="8.6;8.9", MAX_JOBS="4")  # A10G (ml.g5), L4 (ml.g6)
-    sh(sys.executable, "-m", "pip", "install", "-q", "--no-build-isolation", "./libs/pointops", cwd=POINTCEPT, env=env)
+    pip_install("--no-build-isolation", "./libs/pointops", cwd=POINTCEPT, env=env)
     (POINTCEPT / "pointcept/models/__init__.py").write_text(MODELS_INIT)
     (POINTCEPT / "pointcept/datasets/__init__.py").write_text(DATASETS_INIT)
 
@@ -208,8 +222,7 @@ def write_cfg(name, cfg):
 def run(name, cfg):
     save = EXP / name
     env = dict(os.environ, PYTHONPATH=str(POINTCEPT), PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
-    sh(sys.executable, "tools/train.py", "--config-file", write_cfg(name, cfg), "--num-gpus", 1,
-       "--options", f"save_path={save}", cwd=POINTCEPT, env=env)
+    train("--config-file", write_cfg(name, cfg), "--num-gpus", 1, "--options", f"save_path={save}", env=env)
     return save
 
 
