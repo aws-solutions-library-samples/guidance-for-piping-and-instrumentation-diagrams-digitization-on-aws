@@ -127,5 +127,5 @@ class CopcJob(unittest.TestCase):
             las.vlrs.append(laspy.vlrs.known.WktCoordinateSystemVlr('PROJCS["x",AUTHORITY["EPSG","32615"]]'))
             las.write(str(d / "utm.laz"))
             # no shell, and an argument list of this interpreter and temp files
-            run = lambda f: subprocess.run([sys.executable, "-I", str(d / "has_crs.py"), str(d / f)]).returncode  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+            run = lambda f: subprocess.run([sys.executable, "-I", str(d / "has_crs.py"), str(d / f)]).returncode  # nosec B603 nosemgrep
             self.assertEqual((run("utm.laz"), run("plain.laz")), (0, 1))

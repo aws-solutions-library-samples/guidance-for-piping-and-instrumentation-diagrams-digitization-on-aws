@@ -185,7 +185,7 @@ def semseg_cfg(a, weight):
 def sh(*cmd, cwd=None, env=None):
     print("+", " ".join(map(str, cmd)), flush=True)
     # no shell, and an argument list of the job's own commands
-    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+    subprocess.run([str(c) for c in cmd], check=True, cwd=cwd, env=env)  # nosec B603 nosemgrep
 
 
 def setup():

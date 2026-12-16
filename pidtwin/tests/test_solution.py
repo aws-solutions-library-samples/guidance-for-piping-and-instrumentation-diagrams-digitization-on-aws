@@ -245,7 +245,7 @@ class StackDescriptionTest(unittest.TestCase):
             env = dict(os.environ)
             env.pop("USER_AGENT_STRING", None)
             # no shell, and an argument list of this interpreter, a fixed script and a temp dir
-            r = subprocess.run([sys.executable, "-c", script, str(pkg)], capture_output=True, text=True, env=env)  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+            r = subprocess.run([sys.executable, "-c", script, str(pkg)], capture_output=True, text=True, env=env)  # nosec B603 nosemgrep
         self.assertEqual(r.returncode, 0, f"{r.stdout}\n{r.stderr}")
         self.assertIn("OK", r.stdout)
         self.assertIn("no 'solution' block", r.stderr)
@@ -261,7 +261,7 @@ class StackDescriptionTest(unittest.TestCase):
             "console.log(JSON.stringify({bare: s.stackDescription(), network: s.stackDescription('network', 'network'),"
             " blank: s.stackDescription('   '), token: s.userAgentString(), env: s.userAgentEnvironment(), bad}));")
         # no shell, and an argument list of the repo's ts-node and a fixed script
-        r = subprocess.run([str(CDK / "node_modules" / ".bin" / "ts-node"), "-T", "-e", script],  # nosec B603  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
+        r = subprocess.run([str(CDK / "node_modules" / ".bin" / "ts-node"), "-T", "-e", script],  # nosec B603 nosemgrep
                            cwd=CDK, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ts = json.loads(r.stdout)
