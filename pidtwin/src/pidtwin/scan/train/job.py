@@ -31,10 +31,11 @@ EXP = Path("/opt/ml/exp")
 CLASSES = ["ground", "structure", "pipe", "valve", "instrument", "pump", "vessel"]   # train.CLASSES
 
 # versions that keep the image's numpy 1.26.4, which its sagemaker and numba packages need (plyfile
-# 1.1 needs numpy 2); scipy and packaging come with the image (IMAGE in sm.py), pinned by its tag
+# 1.1 needs numpy 2), and numpy itself so no pin can replace it; scipy and packaging come with the
+# image (IMAGE in sm.py), pinned by its tag
 PIP = ["spconv-cu124==2.3.8", "timm==1.0.32", "addict==2.4.0", "einops==0.8.2", "tensorboardx==2.6.5",
        "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.0.3", "peft==0.15.2", "transformers==4.50.3",
-       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10"]
+       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10", "numpy==1.26.4"]
 PYG = "https://data.pyg.org/whl/torch-2.5.0+cu124.html"
 
 MODELS_INIT = '''from .builder import build_model
