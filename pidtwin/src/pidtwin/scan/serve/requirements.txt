@@ -3,7 +3,7 @@
 --find-links https://data.pyg.org/whl/torch-2.5.0+cu124.html
 # the image's own versions: without these pins, timm's torchvision pulls a newer torch from PyPI, and
 # the torch-scatter and spconv wheels, built for 2.5, no longer load
-torch==2.5.1
+torch==2.13.0
 torchvision==0.20.1
 spconv-cu124==2.3.8
 torch-scatter==2.1.2+pt25cu124
