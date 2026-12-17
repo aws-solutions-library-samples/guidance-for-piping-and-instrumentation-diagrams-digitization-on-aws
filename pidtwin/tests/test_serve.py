@@ -20,6 +20,8 @@ def fake_pointcept(path):
     with tarfile.open(path, "w:gz") as tar:
         for name, body in {"Pointcept-abc/LICENSE": b"MIT", "Pointcept-abc/pointcept/models/builder.py": b"",
                            "Pointcept-abc/pointcept/models/__init__.py": b"from .octformer import *",
+                           "Pointcept-abc/pointcept/models/default.py":
+                               b"import torch\nfrom peft import LoraConfig, get_peft_model\nX = 1\n",
                            "Pointcept-abc/pointcept/models/point_transformer_v3/__init__.py": b"from .m3 import *",
                            "Pointcept-abc/libs/pointops/setup.py": b"", "Pointcept-abc/configs/x.py": b""}.items():
             info = tarfile.TarInfo(name)
@@ -45,10 +47,16 @@ class Package(unittest.TestCase):
         with tarfile.open(out) as tar:
             names = set(tar.getnames())
             init = tar.extractfile("code/Pointcept/pointcept/models/__init__.py").read().decode()
+            default = tar.extractfile("code/Pointcept/pointcept/models/default.py").read().decode()
+            reqs = tar.extractfile("code/requirements.txt").read().decode()
         self.assertLessEqual({"model.pth", "model.json", "code/inference.py", "code/requirements.txt",
                               "code/Pointcept/LICENSE", "code/Pointcept/pointcept/models/builder.py"}, names)
         self.assertFalse(any("libs/" in n or "configs/" in n for n in names))   # no native ops, no configs
         self.assertNotIn("octformer", init)
+        self.assertNotIn("from peft import", default.split("def LoraConfig")[0])   # peft only inside LoRA
+        self.assertIn("X = 1", default)
+        self.assertNotIn("peft", reqs)
+        self.assertNotIn("transformers", reqs)
 
     def test_a_config_must_name_its_classes_and_grid(self):
         with self.assertRaises(ValueError):

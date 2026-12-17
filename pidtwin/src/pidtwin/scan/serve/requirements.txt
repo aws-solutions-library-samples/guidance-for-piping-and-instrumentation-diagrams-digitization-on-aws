@@ -10,5 +10,3 @@ torch-scatter==2.1.2+pt25cu124
 torch-cluster==1.6.3+pt25cu124
 timm==1.0.32
 addict==2.4.0
-peft==0.15.2
-transformers==4.50.3

@@ -35,6 +35,18 @@ from .point_transformer_v3.point_transformer_v3m2_sonata import *
 PTV3_INIT = "from .point_transformer_v3m2_sonata import *\n"
 # models.modules needs HookBase only; the evaluator hooks import pointops, a compiled extension
 HOOKS_INIT = "from .builder import HOOKS, build_hooks\nfrom .default import HookBase\n"
+# default.py imports peft (and so transformers) for LoRA fine-tuning only; serving never uses it, so the
+# endpoint imports them only if a config asks for LoRA, and installs neither
+PEFT_IMPORT = "from peft import LoraConfig, get_peft_model\n"
+LAZY_PEFT = """def LoraConfig(*args, **kwargs):  # pidtwin.scan.serve: peft only when a config asks for LoRA
+    from peft import LoraConfig
+    return LoraConfig(*args, **kwargs)
+
+
+def get_peft_model(*args, **kwargs):
+    from peft import get_peft_model
+    return get_peft_model(*args, **kwargs)
+"""
 REQUIRED = ("model", "classes", "grid")
 
 
@@ -73,6 +85,10 @@ def pointcept_sources(commit=POINTCEPT_COMMIT, archive=None):
     out["pointcept/models/__init__.py"] = MODELS_INIT.encode()
     out["pointcept/models/point_transformer_v3/__init__.py"] = PTV3_INIT.encode()
     out["pointcept/engines/hooks/__init__.py"] = HOOKS_INIT.encode()
+    default = out["pointcept/models/default.py"].decode()
+    if PEFT_IMPORT not in default:
+        raise ValueError(f"Pointcept {commit}: models/default.py no longer imports peft as expected")
+    out["pointcept/models/default.py"] = default.replace(PEFT_IMPORT, LAZY_PEFT, 1).encode()
     return out
 
 
