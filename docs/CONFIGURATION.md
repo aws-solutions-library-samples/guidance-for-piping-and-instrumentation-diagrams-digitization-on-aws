@@ -12,6 +12,7 @@ There are two levels of settings:
 
 ```json
 {
+  "tags": {},
   "vpc": { "vpcId": "", "cidr": "10.42.0.0/16", "availabilityZoneIds": [],
            "subnetIds": [], "routeTableIds": [], "createVpcEndpoints": true },
   "endpoints": { "bedrockRuntime": true, "agentCore": true, "stepFunctions": true, "logs": true, "s3": true },
@@ -30,9 +31,15 @@ There are two levels of settings:
     "uploadTrigger": { "enabled": true, "prefix": "drawings/" }
   },
   "sdma": { "enabled": false, "contentBucketName": "", "contentBucketKmsKeyArn": "",
-            "trustedRoleArns": [] }
+            "trustedRoleArns": [], "deadlineFarmId": "", "deadlineQueueId": "" }
 }
 ```
+
+### `tags`
+
+Tags for every resource of every stack, such as `{"cost-centre": "1234", "owner": "plant-data"}`.
+Resources created outside CDK, such as a scan model endpoint (`pidtwin scan model deploy --tag`), take
+their own.
 
 ### `digitization`: what each sheet run does
 
@@ -138,7 +145,7 @@ yourself at a controlled rate, or to raise your Bedrock quotas first.
 ### `sdma`: Spatial Data Management on AWS connector
 
 Off by default. When `enabled` is `true`, `cdk deploy --all` also deploys a `<stack>-Sdma` stack,
-and the workflow can read drawings from SDMA's content bucket. See
+and the workflows can read drawings, and with `scan.enabled` also scans, from SDMA's content bucket. See
 [SDMA connector](SDMA_CONNECTOR.md) for where to find each value.
 
 | Key | Meaning |
@@ -147,6 +154,7 @@ and the workflow can read drawings from SDMA's content bucket. See
 | `contentBucketName` | SDMA's content bucket, in the same account and Region. |
 | `contentBucketKmsKeyArn` | KMS key of that bucket if it uses SSE-KMS; empty otherwise. |
 | `trustedRoleArns` | Execution roles of SDMA's `ConnectorInvocationFunction` and `ConnectorInvocationAsyncFunction`, which run the connector, and `ResourceOperationFunction`, which checks the role when you create the connector. They are trusted to assume the connector role. |
+| `deadlineFarmId`, `deadlineQueueId` | AWS Deadline Cloud farm and queue that the [COPC preview connector](SDMA_CONNECTOR.md#viewing-a-scan-in-the-portal) submits to, usually SDMA's own. Set both, or leave both empty for no Deadline permissions. |
 
 ### `vpc` and `endpoints`: networking
 

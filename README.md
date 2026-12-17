@@ -41,6 +41,13 @@ physical item, with pipes cut at every inline item and at every tee. The graph i
 the same rules and exported as DEXPI-style Proteus XML. Sheets of one drawing set are stitched into
 a plant graph through off-page connectors and shared equipment tags.
 
+A plant's P&IDs record what was designed; a laser scan records what was built. With
+`scan.enabled` in `cdk/config.json`, the Guidance also segments a point cloud into a graph of the
+same kind, matches it against the plant graph, and reports where the drawing and the plant disagree
+(see [Matching a 3D scan](docs/SCAN_MATCHING.md)). It is off by default. For E57 scans exported
+with their panoramas, a photo-first path finds the items and reads the tags in the scanner's
+photos, which on a real site found every pump the point cloud alone missed.
+
 This replaces version 1 of this Guidance, which combined three separate components: a trained
 symbol detector on a SageMaker endpoint, Bedrock Data Automation for OCR, and OpenCV line
 detection. The new approach needs no training data and no always-on endpoint, and it is far more
@@ -393,7 +400,9 @@ From `cdk/`, `npm test` type-checks the CDK app and runs the same tests.
 - [How digitization works](docs/DIGITIZATION_PIPELINE.md): detect, trace and review stages; which steps are model calls
 - [Configuration](docs/CONFIGURATION.md): deployment and per-run settings, choosing a model, networking
 - [API reference](docs/API_REFERENCE.md): workflow input, Lambda and agent payloads, output formats, graph convention
-- [SDMA connector](docs/SDMA_CONNECTOR.md): digitize drawings uploaded to Spatial Data Management on AWS (optional)
+- [Matching a 3D scan](docs/SCAN_MATCHING.md): segment a laser scan into the same kind of graph and compare it with the P&IDs (optional)
+- [Bring your own segmentation model](docs/SCAN_MODEL.md): find a scan's items with a point segmentation model of your own, trained on your scans (optional)
+- [SDMA connector](docs/SDMA_CONNECTOR.md): digitize drawings, and match scans, uploaded to Spatial Data Management on AWS (optional)
 - [Troubleshooting](docs/TROUBLESHOOTING.md): model access, throttling, timeouts, failed sheets
 - [CDK stack](cdk/README.md): what the stack creates and how the code is packaged
 
@@ -402,23 +411,11 @@ From `cdk/`, `npm test` type-checks the CDK app and runs the same tests.
 ```bash
 cd cdk
 cdk destroy PNIDDigitization            # application: buckets (emptied), runtime, Lambdas, workflow
-# wait until AgentCore has released its network interfaces (up to 8 hours), then:
 cdk destroy PNIDDigitization-Network    # VPC, subnets, endpoints
 ```
 
 The input and output buckets are emptied and deleted with the application stack, and so are its
 log groups.
-
-AgentCore can keep the runtime's network interfaces in the subnets for up to 8 hours after the
-runtime is deleted. That is why the network is a separate stack. The application stack always
-deletes cleanly, and the network stack can be deleted once the interfaces are gone. If you delete
-it too early, it ends in `DELETE_FAILED`; run `cdk destroy PNIDDigitization-Network` again later.
-To check whether the interfaces are gone:
-
-```bash
-aws ec2 describe-network-interfaces --filters Name=vpc-id,Values=<VpcId> Name=interface-type,Values=agentic_ai \
-  --query 'length(NetworkInterfaces)'
-```
 
 CloudWatch log groups that AgentCore creates for the runtime
 (`/aws/bedrock-agentcore/runtimes/...`) are not part of the stack. Delete them yourself if you no

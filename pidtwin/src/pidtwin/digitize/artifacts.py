@@ -7,10 +7,11 @@ load() returns None for a missing artifact, so a re-run can resume after the las
 """
 import io
 import json
+import os
 from pathlib import Path
 
 CONTENT_TYPES = {".json": "application/json", ".png": "image/png", ".xml": "application/xml",
-                 ".txt": "text/plain", ".dot": "text/vnd.graphviz"}
+                 ".txt": "text/plain", ".dot": "text/vnd.graphviz", ".geojson": "application/geo+json"}
 
 
 def _encode(data):
@@ -40,7 +41,9 @@ class Sink:
 class LocalSink(Sink):
     def __init__(self, prefix):
         self.prefix = str(prefix)
-        Path(self.prefix).parent.mkdir(parents=True, exist_ok=True)
+        # "results/1.opus." names files in results/; "results/scan/" is itself the directory
+        base = Path(self.prefix) if self.prefix.endswith(("/", os.sep)) else Path(self.prefix).parent
+        base.mkdir(parents=True, exist_ok=True)
 
     def save(self, name, data):
         path = Path(self.prefix + name)

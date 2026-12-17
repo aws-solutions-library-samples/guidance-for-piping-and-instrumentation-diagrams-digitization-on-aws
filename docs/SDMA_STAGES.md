@@ -88,7 +88,25 @@ unless noted.
 6. **Asset metadata against the template.** A connector can write asset attributes that the
    template does not allow. The asset then fails validation the next time it is edited, hence the
    template attributes above.
-7. **Chaining reaches every enabled connector.** Derived-file events are evaluated against every
+7. **Empty attribute values break the next upload.** A connector may write an attribute as an empty
+   string. The portal drops that value the next time it saves the asset, as it does when a file is
+   uploaded, and the asset watcher then rejects the new version (`'value' is a required property`).
+   The upload never completes, and the portal reports that the asset "did not reach
+   UploadState::Complete". The connectors therefore write `none` instead of an empty string.
+8. **A file added to an existing asset is an `update`, not an `upload`.** Only the asset's first
+   version sends its files as `upload`; a later upload sends each new or changed file as `update`
+   (`PublishEventType.UPDATE`). A file trigger with only `upload` never sees a drawing, scan or
+   `fixes.json` added later, and SDMA logs the mismatch only at debug level. Every file trigger
+   here therefore lists `upload`, `update` and `onDemand`.
+9. **Every upload re-publishes every file.** When an upload completes, SDMA publishes an `ADD`
+   event for each file in the asset to the template's publish connectors, not only the new ones
+   (`Asset.process_upload_complete`). A notification triggered by a file therefore fires again for
+   every earlier file that matches, on every later upload. A `"changeState": ["added", "modified"]`
+   filter skips files the version left alone, but it never matches a derived file: version history
+   leaves out `.spatial_data_mgmt*` paths, derived files included. And `output.files`, which would
+   write an ordinary file instead, is allowed only on asset-scope triggers. So both review alerts can
+   repeat: each later upload alerts again for the latest alert file of each source file.
+10. **Chaining reaches every enabled connector.** Derived-file events are evaluated against every
    enabled connector in the library, not only those the template permits. The stages' file-name
    filters keep them apart.
 

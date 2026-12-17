@@ -31,6 +31,7 @@ if (env.account === "<YOUR-AWS-ACCOUNT-ID>") {
 // Two stacks: the network (deleted last, see lib/network-stack.ts) and the application
 const stackName = process.env.CDK_STACK_NAME || "PNIDDigitization";
 const config = loadConfig();
+for (const [key, value] of Object.entries(config.tags ?? {})) cdk.Tags.of(app).add(key, value);
 const network = new PNIDNetworkStack(app, `${stackName}-Network`, config, {
   env,
   // a supporting stack: its own id suffix, so one install is counted once (lib/solution.ts)
@@ -50,6 +51,7 @@ if (config.sdma.enabled) {
     config,
     networking: network.networking,
     stateMachine: digitization.stateMachine,
+    scanStateMachine: digitization.scanStateMachine,
     outputBucket: digitization.outputBucket,
     runtime: digitization.runtime,
   });

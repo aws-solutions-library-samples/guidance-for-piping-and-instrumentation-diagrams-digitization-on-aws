@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "Scan + P&ID - review alert",
+  "description": "Tells the project's owners and managers in the Spatial Data Portal inbox when an asset's scan has been matched to its P&ID and the review page is ready. Starts when the Scan + P&ID connector attaches scan-match-ready.json, which it does after every match, including re-matches with uploaded fixes.",
+  "notificationConfig": {
+    "recipients": [
+      {
+        "role": "OWNER"
+      },
+      {
+        "role": "MANAGER"
+      }
+    ],
+    "channels": [
+      {
+        "type": "inApp"
+      }
+    ],
+    "severity": "INFO",
+    "messages": {
+      "file": [
+        "Scan match ready for review: ${asset.assetName}",
+        "${asset.metadataAttributes.scanMatched} of ${asset.metadataAttributes.scanPidComponents} P&ID components matched; ${asset.metadataAttributes.scanPidNotObserved} not seen in the scan, ${asset.metadataAttributes.scanSceneUnmatched} scan components not on the P&ID.",
+        "Review decisions applied: ${asset.metadataAttributes.scanFixes}. Download review.html from the asset to review, and upload its fixes.json to match again."
+      ]
+    }
+  },
+  "triggers": [
+    {
+      "description": "When the Scan + P&ID connector attaches a match.",
+      "resources": [
+        "derivedFile"
+      ],
+      "events": [
+        "upload"
+      ],
+      "filter": {
+        "fileNameRegex": "(.*/)?scan-match-ready\\.json$"
+      },
+      "steps": [
+        {
+          "stepType": "notification"
+        }
+      ]
+    }
+  ]
+}

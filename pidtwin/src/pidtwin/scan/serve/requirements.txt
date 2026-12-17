@@ -1,0 +1,14 @@
+# Installed by the SageMaker PyTorch 2.5.1 / CUDA 12.4 inference image when the endpoint starts
+# (pidtwin.scan.serve). Prebuilt wheels only: Point Transformer V3 needs no compiled Pointcept ops.
+--find-links https://data.pyg.org/whl/torch-2.5.0+cu124.html
+# the image's own versions: without these pins, timm's torchvision pulls a newer torch from PyPI, and
+# the torch-scatter and spconv wheels, built for 2.5, no longer load
+torch==2.5.1
+torchvision==0.20.1
+spconv-cu124==2.3.8
+torch-scatter==2.1.2+pt25cu124
+torch-cluster==1.6.3+pt25cu124
+timm==1.0.32
+addict==2.4.0
+peft==0.15.2
+transformers==4.50.3

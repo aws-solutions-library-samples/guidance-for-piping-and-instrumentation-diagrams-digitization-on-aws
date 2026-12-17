@@ -10,7 +10,9 @@ nothing.
 
 Run: python -m unittest discover tests
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -59,7 +61,8 @@ def sent_user_agent(client, call="get_caller_identity", **params):
 def signed_session():
     """A session with dummy credentials: enough to sign, nothing is ever sent."""
     import boto3
-    return boto3.Session(aws_access_key_id="AKIAIOSFODNN7EXAMPLE",
+    # placeholder credentials: the session signs requests and sends none
+    return boto3.Session(aws_access_key_id="AKIAIOSFODNN7EXAMPLE",  # nosec B106
                          aws_secret_access_key="test-secret-not-a-real-key", region_name="us-east-1")
 
 
@@ -225,28 +228,21 @@ class StackDescriptionTest(unittest.TestCase):
             pkg.mkdir(parents=True, exist_ok=True)
             shutil.copy(src, pkg / "solution.py")
             (Path(tmp) / solution.CONFIG_FILE).write_text(json.dumps({"some_other_block": {"unrelated": True}}))
-            script = (
-                "import sys; sys.path.insert(0, sys.argv[1]); import solution\n"
-                "assert solution.user_agent_string() == '', solution.user_agent_string()\n"
-                "import botocore.config\n"
+            # a fresh copy of the module, loaded from the temp layout without USER_AGENT_STRING
+            spec = importlib.util.spec_from_file_location("solution_without_block", pkg / "solution.py")
+            mod = importlib.util.module_from_spec(spec)
+            env = {k: v for k, v in os.environ.items() if k != "USER_AGENT_STRING"}
+            with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()) as err:
+                spec.loader.exec_module(mod)
+                self.assertEqual(mod.user_agent_string(), "")
+                import botocore.config
                 # `is None`, not just falsy: with no identity, nothing at all is merged over the caller's config
-                "assert solution.solution_config().user_agent_extra is None\n"
-                "cfg = solution.solution_config(botocore.config.Config(user_agent_extra='Foreign/1.0', "
-                "read_timeout=42))\n"
-                "assert cfg.user_agent_extra == 'Foreign/1.0', cfg.user_agent_extra\n"
-                "assert cfg.read_timeout == 42, cfg.read_timeout\n"
-                "try:\n"
-                "    solution.stack_description('c')\n"
-                "except ValueError:\n"
-                "    print('OK')\n"
-                "else:\n"
-                "    raise AssertionError('stack_description must refuse to build an uncountable description')\n")
-            env = dict(os.environ)
-            env.pop("USER_AGENT_STRING", None)
-            r = subprocess.run([sys.executable, "-c", script, str(pkg)], capture_output=True, text=True, env=env)
-        self.assertEqual(r.returncode, 0, f"{r.stdout}\n{r.stderr}")
-        self.assertIn("OK", r.stdout)
-        self.assertIn("no 'solution' block", r.stderr)
+                self.assertIsNone(mod.solution_config().user_agent_extra)
+                cfg = mod.solution_config(botocore.config.Config(user_agent_extra="Foreign/1.0", read_timeout=42))
+                self.assertEqual((cfg.user_agent_extra, cfg.read_timeout), ("Foreign/1.0", 42))
+                with self.assertRaises(ValueError, msg="stack_description must refuse to build an uncountable description"):
+                    mod.stack_description("c")
+        self.assertIn("no 'solution' block", err.getvalue())
 
     @unittest.skipUnless(shutil.which("node") and (CDK / "node_modules" / ".bin" / "ts-node").exists(),
                          "needs node and cdk/node_modules (npm install in cdk/)")
@@ -258,7 +254,7 @@ class StackDescriptionTest(unittest.TestCase):
             " catch { return null; } }).filter((x) => x !== null);"
             "console.log(JSON.stringify({bare: s.stackDescription(), network: s.stackDescription('network', 'network'),"
             " blank: s.stackDescription('   '), token: s.userAgentString(), env: s.userAgentEnvironment(), bad}));")
-        r = subprocess.run([str(CDK / "node_modules" / ".bin" / "ts-node"), "-T", "-e", script],
+        r = subprocess.run(["node_modules/.bin/ts-node", "-T", "-e", script],  # nosec B603 (relative to cwd=CDK)
                            cwd=CDK, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ts = json.loads(r.stdout)

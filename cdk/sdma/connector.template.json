@@ -27,7 +27,7 @@
     {
       "description": "Digitize each uploaded drawing, wait for the workflow, and ingest its results.",
       "resources": ["file"],
-      "events": ["upload", "onDemand"],
+      "events": ["upload", "update", "onDemand"],
       "filter": { "fileNameRegex": "(?i).*\\.(pdf|png|jpe?g|tiff?|webp)$" },
       "parameterDefinitions": {
         "modelId": {

@@ -56,7 +56,9 @@ export class OrchestrationConstruct extends Construct {
     });
     // "config" and "fileName" are optional in the execution input
     const defaults = new sfn.Pass(this, 'DefaultConfig', {
-      parameters: { config: {}, fileName: null },
+      // "" rather than null: CDK drops null-valued parameters, and PrepareInput/PrepareScan read
+      // $.fileName (an empty name means "name the file by its key")
+      parameters: { config: {}, fileName: '' },
       resultPath: '$.defaults',
     });
     const withConfig = new sfn.Pass(this, 'MergeInput', {
@@ -130,7 +132,8 @@ export class OrchestrationConstruct extends Construct {
       parameters: {
         Bucket: props.outputBucket.bucketName,
         Key: sfn.JsonPath.format('{}/_FAILED.json', sfn.JsonPath.stringAt('$$.Execution.Name')),
-        Body: sfn.JsonPath.jsonToString(sfn.JsonPath.objectAt('$.failure')),
+        // an object, not a string: the SDK integration serializes Body itself
+        Body: sfn.JsonPath.objectAt('$.failure'),
         ContentType: 'application/json',
       },
       iamResources: [props.outputBucket.arnForObjects('*')],

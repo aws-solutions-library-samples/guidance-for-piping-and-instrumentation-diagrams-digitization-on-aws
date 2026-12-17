@@ -24,7 +24,7 @@
     {
       "description": "Render the pages of each uploaded drawing.",
       "resources": ["file"],
-      "events": ["upload", "onDemand"],
+      "events": ["upload", "update", "onDemand"],
       "filter": { "fileNameRegex": "(?i).*\\.(pdf|png|jpe?g|tiff?|webp)$" },
       "parameterDefinitions": {
         "modelId": { "type": "string", "description": "Bedrock model for detection; empty for the deployment default." },

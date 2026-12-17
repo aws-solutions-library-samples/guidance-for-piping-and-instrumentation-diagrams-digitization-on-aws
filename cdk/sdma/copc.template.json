@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "Point cloud - COPC preview",
+  "description": "Converts the classified copy of each scan that the 3D scan matching connector attaches (<name>.classified.laz) to Cloud Optimized Point Cloud (COPC) on AWS Deadline Cloud, and attaches it next to the copy as the scan's preview, so the Spatial Data Portal's point cloud viewer can stream the scan and colour it by class. A classified LAZ uploaded to the asset is converted too, and previewed on its own.",
+  "deadlineConfig": {
+    "farmId": "{{SdmaDeadlineFarmId}}",
+    "queueId": "{{SdmaDeadlineQueueId}}",
+    "templateAsset": {
+      "projectId": "{{CopcTemplateProjectId}}",
+      "assetId": "{{CopcTemplateAssetId}}"
+    },
+    "securityConfig": {
+      "type": "AssumeRole",
+      "assumeRoleArn": "{{SdmaConnectorRoleArn}}"
+    }
+  },
+  "failurePolicy": {
+    "maxFailures": 5,
+    "windowMinutes": 10,
+    "onExceeded": "disable"
+  },
+  "triggers": [
+    {
+      "description": "Convert each classified copy the scan connector attaches.",
+      "resources": [
+        "derivedFile"
+      ],
+      "events": [
+        "upload",
+        "update",
+        "onDemand"
+      ],
+      "filter": {
+        "fileNameRegex": "(?i).*\\.classified\\.laz$"
+      },
+      "parameterDefinitions": {
+        "epsg": {
+          "type": "string",
+          "default": "{{SdmaScanEpsg}}",
+          "description": "EPSG code, such as 32615, to give the COPC copy when the scan declares no coordinate system. The point cloud viewer draws a scan's findings only in an EPSG system, so use the same code as the scan connector's epsg. Defaults to the deployment's scan.epsg; empty or none: the copy keeps the scan's own system, or none."
+        }
+      },
+      "deadlineJob": {
+        "template": "template.yaml",
+        "parameters": {
+          "Epsg": "${parameters.epsg}"
+        },
+        "output": {
+          "siblingDerivedFiles": [
+            {
+              "filter": {
+                "fileNameRegex": ".*\\.copc\\.laz$"
+              },
+              "preview": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "description": "Convert each classified copy uploaded by hand, such as one from another segmentation; its COPC copy is its own preview.",
+      "resources": [
+        "file"
+      ],
+      "events": [
+        "upload",
+        "update",
+        "onDemand"
+      ],
+      "filter": {
+        "fileNameRegex": "(?i).*\\.classified\\.laz$"
+      },
+      "parameterDefinitions": {
+        "epsg": {
+          "type": "string",
+          "default": "{{SdmaScanEpsg}}",
+          "description": "EPSG code, such as 32615, to give the COPC copy when the scan declares no coordinate system. The point cloud viewer draws a scan's findings only in an EPSG system, so use the same code as the scan connector's epsg. Defaults to the deployment's scan.epsg; empty or none: the copy keeps the scan's own system, or none."
+        }
+      },
+      "deadlineJob": {
+        "template": "template.yaml",
+        "parameters": {
+          "Epsg": "${parameters.epsg}"
+        },
+        "output": {
+          "derivedFiles": [
+            {
+              "filter": {
+                "fileNameRegex": ".*\\.copc\\.laz$"
+              },
+              "preview": true
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

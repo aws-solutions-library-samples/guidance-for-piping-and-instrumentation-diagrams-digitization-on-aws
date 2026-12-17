@@ -26,6 +26,7 @@ export class PNIDNetworkStack extends cdk.Stack {
       cidr: config.vpc.cidr,
       availabilityZoneIds: config.vpc.availabilityZoneIds,
       allowStartExecution: config.sdma.enabled,
+      modelEndpointName: (config.scan.enabled && config.scan.model.endpointName) || undefined,
     });
     this.networking.addOutputs();
     suppressCdkHelperFindings(this);

@@ -1,0 +1,114 @@
+specificationVersion: 'jobtemplate-2023-09'
+name: LAS/LAZ to COPC
+description: |
+  Converts a LAS or LAZ point cloud to Cloud Optimized Point Cloud (COPC), <name>.copc.laz, which the
+  Spatial Data Portal's point cloud viewer streams; classes and point source ids are kept. Used by the
+  SDMA connector in
+  cdk/sdma/copc.template.json (docs/SDMA_CONNECTOR.md, "Viewing a scan in the portal"). Untwine comes
+  from conda-forge through the SDMA queue's Conda environment, which installs CondaPackages. Epsg gives
+  the copy a coordinate system when the scan declares none, so the viewer can draw findings over it.
+
+parameterDefinitions:
+  # SDMA passes all of these, so the template must declare them
+  - name: InputFile
+    type: PATH
+    objectType: FILE
+    dataFlow: IN
+  - name: WorkspacePath
+    type: PATH
+    objectType: DIRECTORY
+    dataFlow: OUT
+    default: workspace
+  - name: BundlePath
+    type: PATH
+    objectType: DIRECTORY
+    dataFlow: IN
+  - name: SdmaConnectorInvocationId
+    type: STRING
+  - name: SdmaEventCorrelationId
+    type: STRING
+  - name: OriginalFilePath
+    type: STRING
+  - name: InputObjectKey
+    type: STRING
+  - name: Epsg
+    type: STRING
+    description: EPSG code to assign when the scan declares no coordinate system; empty or none for none.
+    default: ""
+  - name: CondaPackages
+    type: STRING
+    default: untwine=1.5.1 python=3.12
+
+steps:
+  - name: ConvertToCopc
+    script:
+      actions:
+        onRun:
+          command: bash
+          # as arguments, not in the script text, so a file name is never read as shell code
+          args: ['{{Task.File.Run}}', '{{Param.InputFile}}', '{{Param.WorkspacePath}}', '{{Param.OriginalFilePath}}',
+                 '{{Param.Epsg}}', '{{Task.File.HasCrs}}']
+      embeddedFiles:
+        - name: HasCrs
+          type: TEXT
+          data: |
+            # exit 0 if the LAS/LAZ file declares a coordinate system: a WKT (2112) or GeoTIFF keys (34735)
+            # record among its VLRs or EVLRs. Standard library only; the header is uncompressed in LAZ too.
+            import struct, sys
+            with open(sys.argv[1], "rb") as f:
+                head = f.read(375)
+                if head[:4] != b"LASF":
+                    sys.exit(1)
+                minor = head[25]
+                header_size, = struct.unpack_from("<H", head, 94)
+                n_vlr, = struct.unpack_from("<I", head, 100)
+                ids, pos = [], header_size
+                for _ in range(n_vlr):
+                    f.seek(pos)
+                    vlr = f.read(54)
+                    rid, length = struct.unpack_from("<HH", vlr, 18)
+                    ids.append(rid)
+                    pos += 54 + length
+                if minor >= 4:
+                    start, count = struct.unpack_from("<QI", head, 235)
+                    pos = start
+                    for _ in range(count if start else 0):
+                        f.seek(pos)
+                        evlr = f.read(60)
+                        if len(evlr) < 60:
+                            break
+                        rid, = struct.unpack_from("<H", evlr, 18)
+                        length, = struct.unpack_from("<Q", evlr, 20)
+                        ids.append(rid)
+                        pos += 60 + length
+            sys.exit(0 if any(i in (2112, 34735) for i in ids) else 1)
+        - name: Run
+          type: TEXT
+          data: |
+            set -euo pipefail
+            input="$1" workspace="$2" name="$(basename "$3")" epsg="${4#EPSG:}" has_crs="$5"
+            [ "$epsg" = "none" ] && epsg=""
+            srs=()
+            if [ -n "$epsg" ]; then
+              if ! [[ "$epsg" =~ ^[0-9]+$ ]]; then
+                echo "Epsg $epsg is not an EPSG code" >&2
+                exit 1
+              fi
+              if python "$has_crs" "$input"; then
+                echo "the scan declares a coordinate system; keeping it rather than EPSG:$epsg"
+              else
+                srs=(--a_srs="EPSG:$epsg")
+              fi
+            fi
+            # the uploaded name without its extension; the stored input has none (a content hash)
+            out="$workspace/${name%.*}.copc.laz"
+            mkdir -p "$workspace"
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            untwine --files="$input" --output_dir="$out" --temp_dir="$tmp" ${srs[@]+"${srs[@]}"}
+            # fail the job rather than finish without a preview
+            if [ ! -s "$out" ]; then
+              echo "untwine wrote no $out" >&2
+              exit 1
+            fi
+            ls -l "$out"

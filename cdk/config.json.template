@@ -1,4 +1,5 @@
 {
+  "tags": {},
   "vpc": {
     "vpcId": "",
     "cidr": "10.42.0.0/16",
@@ -35,6 +36,37 @@
       "maxPages": 50
     }
   },
+  "scan": {
+    "enabled": false,
+    "modelId": "us.anthropic.claude-sonnet-5-5",
+    "classify": true,
+    "voxel": 0.01,
+    "workers": 6,
+    "plantGraph": "latest",
+    "maxScanMb": 2048,
+    "maxScanPoints": 20000000,
+    "scanTimeoutMinutes": 120,
+    "uploadTrigger": {
+      "enabled": true,
+      "prefix": "scans/"
+    },
+    "photoFirst": {
+      "enabled": false,
+      "box": null,
+      "boxModelId": "us.anthropic.claude-sonnet-5-5",
+      "tagSurvey": true,
+      "surveyModelId": "us.openai.gpt-6.1-sol",
+      "surveyPanoramas": 15,
+      "photoCheck": true
+    },
+    "epsg": null,
+    "model": {
+      "endpointName": null,
+      "voxel": 0.03,
+      "timeoutMinutes": 60
+    },
+    "items": null
+  },
   "orchestration": {
     "maxConcurrentSheets": 4,
     "sheetTimeoutMinutes": 120,
@@ -47,6 +79,8 @@
     "enabled": false,
     "contentBucketName": "",
     "contentBucketKmsKeyArn": "",
-    "trustedRoleArns": []
+    "trustedRoleArns": [],
+    "deadlineFarmId": "",
+    "deadlineQueueId": ""
   }
 }
