@@ -294,7 +294,14 @@ def main():
         shutil.copy(weight, OUT / "pretrain.pth")
         shutil.copy(pre / "train.log", OUT / "pretrain.log")
     seg = run("semseg", semseg_cfg(a, weight))
-    shutil.copy(seg / "model/model_best.pth", OUT / "model.pth")
+    # the weights alone: the endpoint needs no optimizer, scheduler or scaler state (a third the size)
+    import numpy as np
+    import torch
+    # plain values only, plus the numpy scalar Pointcept saves its best metric as (as the endpoint loads)
+    torch.serialization.add_safe_globals(
+        [np.dtype, np._core.multiarray.scalar] + [type(np.dtype(t)) for t in (np.float64, np.float32, np.int64, np.int32)])
+    best = torch.load(seg / "model/model_best.pth", map_location="cpu", weights_only=True)
+    torch.save({"state_dict": best["state_dict"]}, OUT / "model.pth")
     (OUT / "model.json").write_text(json.dumps(serving_config(), indent=1))
     shutil.copy(seg / "train.log", OUT / "semseg.log")
     (OUT / "pred").mkdir(exist_ok=True)
