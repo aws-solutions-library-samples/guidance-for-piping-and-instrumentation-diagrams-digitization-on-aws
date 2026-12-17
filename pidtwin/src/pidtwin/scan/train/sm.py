@@ -1,6 +1,6 @@
 """Run job.py as a SageMaker training job, with boto3 only (no SageMaker SDK).
 
-  pidtwin scan train role                                   create the scoped execution role
+  pidtwin scan train role                                   create the scoped execution role, or update it
   pidtwin scan train launch DATASET_DIR [--smoke] [--instance ml.g5.xlarge] [--max-hours 6]
       [--pretrain-job JOB] [--hp '{"class-weights": "1,1.2,..."}']
   pidtwin scan train status|logs JOB
@@ -22,7 +22,7 @@ from pathlib import Path
 
 PREFIX = "pidtwin-pointseg"
 ROLE = "pidtwin-pointseg-training"
-IMAGE = "763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-training:2.5.1-gpu-py311-cu124-ubuntu22.04-sagemaker"
+IMAGE = "763104351884.dkr.ecr.{region}.amazonaws.com/pytorch:2.15.0-cu134-amzn2023-sagemaker-20261208"
 SMOKE = {"pretrain-epochs": 2, "finetune-epochs": 2}
 
 
@@ -68,23 +68,29 @@ def create_role(session=None):
          "Resource": f"arn:aws:logs:{region}:{account}:log-group:/aws/sagemaker/TrainingJobs*"},
         {"Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
         {"Effect": "Allow", "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
-         "Resource": f"arn:aws:ecr:{region}:763104351884:repository/pytorch-training"},
+         "Resource": f"arn:aws:ecr:{region}:763104351884:repository/pytorch"},
         {"Effect": "Allow", "Action": "cloudwatch:PutMetricData", "Resource": "*",
          "Condition": {"StringEquals": {"cloudwatch:namespace": "/aws/sagemaker/TrainingJobs"}}}]}
-    role = iam.create_role(RoleName=ROLE, AssumeRolePolicyDocument=json.dumps(trust),
-                           Description="pidtwin point segmentation: SageMaker training, one S3 prefix",
-                           Tags=[{"Key": "project", "Value": "pidtwin-pointseg"}])["Role"]
+    try:
+        role = iam.create_role(RoleName=ROLE, AssumeRolePolicyDocument=json.dumps(trust),
+                               Description="pidtwin point segmentation: SageMaker training, one S3 prefix",
+                               Tags=[{"Key": "project", "Value": "pidtwin-pointseg"}])["Role"]
+    except iam.exceptions.EntityAlreadyExistsException:     # an earlier version's role: its policy is updated
+        role = iam.get_role(RoleName=ROLE)["Role"]
     iam.put_role_policy(RoleName=ROLE, PolicyName=ROLE, PolicyDocument=json.dumps(policy))
     return role["Arn"]
 
 
 def _tar_source(pointcept_archive=None):
-    """job.py and the whole Pointcept checkout (its libs/ too, which the job builds) under Pointcept/."""
+    """job.py, the torch_scatter and torch_cluster stand-ins under compat/, and the whole Pointcept
+    checkout (its libs/ too, which the job builds) under Pointcept/."""
     from ..serve import pointcept_archive as download
     raw = Path(pointcept_archive).read_bytes() if pointcept_archive else download()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as out, tarfile.open(fileobj=io.BytesIO(raw)) as src:
         out.add(Path(__file__).with_name("job.py"), arcname="job.py")
+        for f in sorted((Path(__file__).parents[1] / "serve" / "compat").glob("*.py")):
+            out.add(f, arcname=f"compat/{f.name}")
         for m in src.getmembers():
             parts = m.name.split("/", 1)
             if len(parts) < 2 or not (m.isfile() or m.isdir()) or ".." in Path(parts[1]).parts:

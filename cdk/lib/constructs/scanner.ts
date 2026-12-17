@@ -205,11 +205,11 @@ export class ScanConstruct extends Construct {
     props.outputBucket.grantRead(role, 'model-io/*');
     props.outputBucket.grantPut(role, 'model-io/out/*');
     props.outputBucket.grantPut(role, 'model-io/failed/*');
-    // the public PyTorch inference image (AWS Deep Learning Containers)
+    // the public Ray Serve image for SageMaker (AWS Deep Learning Containers), PyTorch inside
     role.addToPolicy(new iam.PolicyStatement({ actions: ['ecr:GetAuthorizationToken'], resources: ['*'] }));
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'ecr:BatchCheckLayerAvailability'],
-      resources: [`arn:${stack.partition}:ecr:${stack.region}:763104351884:repository/pytorch-inference`],
+      resources: [`arn:${stack.partition}:ecr:${stack.region}:763104351884:repository/ray`],
     }));
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents', 'logs:DescribeLogStreams'],
