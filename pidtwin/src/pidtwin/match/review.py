@@ -71,17 +71,19 @@ function crop(pid) {
   };
   imgs[n.sheet].complete ? draw() : imgs[n.sheet].addEventListener("load", draw); return c;
 }
+// tags, line numbers and reasons are model-read text: escaped before they reach any markup
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 function desc(side, id) {
-  const n = (side === "pid" ? D.pid : D.scene)[id]; if (!n) return `<code>${id}</code>`;
+  const n = (side === "pid" ? D.pid : D.scene)[id]; if (!n) return `<code>${esc(id)}</code>`;
   const bits = [n.category, n.dexpi_class, n.tag && "tag " + n.tag, n.nominal_size, n.line_number,
-                n.position && "at (" + n.position.map(v => v.toFixed(2)).join(", ") + ")"].filter(Boolean);
-  return `<code>${id}</code> ${bits.join(" · ")}`;
+                n.position && "at (" + n.position.map(v => Number(v).toFixed(2)).join(", ") + ")"].filter(Boolean);
+  return `<code>${esc(id)}</code> ${bits.map(esc).join(" · ")}`;
 }
 function row(msg, pidIds, sceneIds, actions, done) {
   const r = document.createElement("div"); r.className = "row" + (done() ? " done" : "");
   r.append(...pidIds.slice(0, 2).map(crop));
   const info = document.createElement("div"); info.className = "info";
-  info.innerHTML = `<div class="msg">${msg}</div><div class="kv">` +
+  info.innerHTML = `<div class="msg">${esc(msg)}</div><div class="kv">` +
     pidIds.map(p => "P&ID " + desc("pid", p)).concat(sceneIds.map(s => "scan " + desc("scene", s))).join("<br>") + "</div>";
   const a = document.createElement("div"); a.className = "acts"; a.append(...actions); info.append(a);
   r.append(info); return r;
@@ -89,7 +91,8 @@ function row(msg, pidIds, sceneIds, actions, done) {
 function section(title, items, make) {
   const open = document.getElementById("todo").classList.contains("on");
   const rows = items.map(make).filter(r => !open || !r.classList.contains("done"));
-  const h = document.createElement("h2"); h.innerHTML = `${title} <small>${items.length} (${rows.length} shown)</small>`;
+  const h = document.createElement("h2"), small = document.createElement("small");
+  small.textContent = `${items.length} (${rows.length} shown)`; h.append(title + " ", small);
   const m = document.getElementById("main"); m.append(h, ...rows);
 }
 const has = (k, v) => decided.has(key(k, v));

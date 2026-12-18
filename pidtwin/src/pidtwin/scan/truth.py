@@ -18,6 +18,7 @@ test), and it is built at two levels so a person with no piping background can s
 Nothing here is ground truth until a person has answered the check page.
 """
 import concurrent.futures as cf
+import html
 import json
 import re
 from pathlib import Path
@@ -438,25 +439,25 @@ Items are listed <b>from the pump outward</b>, one per line: <code>kind: type | 
 <p><button onclick="save()">Download skid.json</button></p>
 <script>
 const spec = __SPEC__;
-const esc = s => (s ?? "").toString().replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const lines = items => items.map(i => `${i.kind}: ${i.type ?? ""}` + (i.tag ? ` | ${i.tag}` : "")).join("\\n");
 const parse = text => text.split("\\n").map(l => l.trim()).filter(Boolean).map(l => {
   const [head, tag] = l.split("|").map(s => s.trim()); const k = head.indexOf(":");
   return {kind: (k > 0 ? head.slice(0, k) : "valve").trim(), type: (k > 0 ? head.slice(k + 1) : head).trim(), tag: tag || null};
 });
-function side(p, s) { const l = p[s]; return `<div class="side"><h3>${s}</h3>
-  <textarea id="${p.id}-${s}-items">${esc(lines(l.items))}</textarea><br>
-  <label>size</label><input type="text" id="${p.id}-${s}-size" value="${esc(l.size)}" style="width:120px">
-  <label>shared header</label><input type="checkbox" id="${p.id}-${s}-shared" ${l.shared ? "checked" : ""}><br>
-  <label>goes to</label><input type="text" id="${p.id}-${s}-goes" value="${esc(l.goes_to)}"></div>`; }
-document.getElementById("cards").innerHTML = spec.pumps.map(p => `<div class="card"><h2>${p.id}</h2>
-  <div class="photos">${(p.photos || []).map(f => `<img src="${f}">`).join("")}</div>
-  <label>tag</label><input type="text" id="${p.id}-tag" value="${esc(p.tag)}" style="width:200px">
-  <label>type</label><input type="text" id="${p.id}-type" value="${esc(p.type)}" style="width:400px">
-  <span class="hint">model confidence ${p.model_confidence ?? "?"} - ${esc(p.notes)}</span><br>
+function side(p, s) { const l = p[s]; return `<div class="side"><h3>${esc(s)}</h3>
+  <textarea id="${esc(p.id)}-${s}-items">${esc(lines(l.items))}</textarea><br>
+  <label>size</label><input type="text" id="${esc(p.id)}-${s}-size" value="${esc(l.size)}" style="width:120px">
+  <label>shared header</label><input type="checkbox" id="${esc(p.id)}-${s}-shared" ${l.shared ? "checked" : ""}><br>
+  <label>goes to</label><input type="text" id="${esc(p.id)}-${s}-goes" value="${esc(l.goes_to)}"></div>`; }
+document.getElementById("cards").innerHTML = spec.pumps.map(p => `<div class="card"><h2>${esc(p.id)}</h2>
+  <div class="photos">${(p.photos || []).map(f => `<img src="${esc(f)}">`).join("")}</div>
+  <label>tag</label><input type="text" id="${esc(p.id)}-tag" value="${esc(p.tag)}" style="width:200px">
+  <label>type</label><input type="text" id="${esc(p.id)}-type" value="${esc(p.type)}" style="width:400px">
+  <span class="hint">model confidence ${esc(p.model_confidence ?? "?")} - ${esc(p.notes)}</span><br>
   ${side(p, "suction")}${side(p, "discharge")}
-  <h3>on the pump itself</h3><textarea id="${p.id}-other">${esc(lines(p.other || []))}</textarea><br>
-  <label>reviewer notes</label><input type="text" id="${p.id}-review" value="${esc(p.review)}"></div>`).join("");
+  <h3>on the pump itself</h3><textarea id="${esc(p.id)}-other">${esc(lines(p.other || []))}</textarea><br>
+  <label>reviewer notes</label><input type="text" id="${esc(p.id)}-review" value="${esc(p.review)}"></div>`).join("");
 function save() {
   const v = id => document.getElementById(id).value, c = id => document.getElementById(id).checked;
   for (const p of spec.pumps) {
@@ -496,11 +497,11 @@ def review_page(spec, out_html, sheet, photos, model="the model"):
     spec = json.loads(json.dumps(spec))
     for p in spec["pumps"]:
         p["photos"] = [_data_uri(f) for f in photos.get(p["id"], [])]
-    html = (REVIEW_HTML.replace("__AREA__", spec.get("area", "")).replace("__MODEL__", model)
+    page = (REVIEW_HTML.replace("__AREA__", html.escape(spec.get("area", ""))).replace("__MODEL__", html.escape(model))
             .replace("__SHEET__", _data_uri(sheet, max_side=2200, quality=90))
-            .replace("__GROUPS__", "\n".join(", ".join(g) for g in spec.get("groups", [])))
+            .replace("__GROUPS__", html.escape("\n".join(", ".join(g) for g in spec.get("groups", []))))
             .replace("__SPEC__", json.dumps(spec).replace("</", "<\\/")))
-    out_html.write_text(html)
+    out_html.write_text(page)
     return out_html
 
 
@@ -685,21 +686,23 @@ When done, press <b>Download answers.json</b> at the bottom and send me the file
 <p><button onclick="save()">Download answers.json</button></p>
 <script>
 const pumps = __PUMPS__, signChoices = __SIGNCHOICES__;
-const radios = (name, opts) => opts.map(o => `<label><input type="radio" name="${name}" value="${o}"> ${o}</label>`).join(" &nbsp; ");
-document.getElementById("cards").innerHTML = pumps.map(p => `<div class="card"><h2>${p.id}${p.tag ? " - sign reads " + p.tag : ""}</h2>
- <div class="photos">${p.photos.map(f => `<img src="${f}" onclick="window.open().document.write('<img src=&quot;'+this.src+'&quot; style=&quot;max-width:100%&quot;>')">`).join("")}</div>
+// tags and types are model-read text: escaped before they reach markup or attributes
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const radios = (name, opts) => opts.map(o => `<label><input type="radio" name="${esc(name)}" value="${esc(o)}"> ${esc(o)}</label>`).join(" &nbsp; ");
+document.getElementById("cards").innerHTML = pumps.map(p => `<div class="card"><h2>${esc(p.id)}${p.tag ? " - sign reads " + esc(p.tag) : ""}</h2>
+ <div class="photos">${p.photos.map(f => `<img src="${esc(f)}" onclick="window.open().document.write('<img src=&quot;'+this.src+'&quot; style=&quot;max-width:100%&quot;>')">`).join("")}</div>
  <div class="q"><b>Is the magenta box on a pump?</b> ${radios(p.id + "-is", ["yes", "no", "can't tell"])}</div>
- ${p.tag ? `<div class="q"><b>Is the ${p.tag} sign on a post next to this pump?</b> ${radios(p.id + "-tagok", ["yes", "no", "can't tell"])}</div>` : ""}
+ ${p.tag ? `<div class="q"><b>Is the ${esc(p.tag)} sign on a post next to this pump?</b> ${radios(p.id + "-tagok", ["yes", "no", "can't tell"])}</div>` : ""}
  <div class="q"><b>Does the INLET pipe join a pipe shared with a neighbouring pump?</b> ${radios(p.id + "-sj", ["yes", "no", "can't tell"])}</div>
  <div class="q"><b>How many handwheels or levers are on the INLET pipe, from the pump to where it leaves the photos?</b>
-   <input type="number" min="0" id="${p.id}-sh"> <label><input type="checkbox" id="${p.id}-shx"> can't tell</label></div>
+   <input type="number" min="0" id="${esc(p.id)}-sh"> <label><input type="checkbox" id="${esc(p.id)}-shx"> can't tell</label></div>
  <div class="q"><b>Does the OUTLET pipe join a pipe shared with a neighbouring pump?</b> ${radios(p.id + "-dj", ["yes", "no", "can't tell"])}</div>
  <div class="q"><b>How many handwheels or levers are on the OUTLET pipe, from the pump to where it leaves the photos?</b>
-   <input type="number" min="0" id="${p.id}-dh"> <label><input type="checkbox" id="${p.id}-dhx"> can't tell</label></div>
- <div class="q"><b>Notes</b><br><input type="text" id="${p.id}-notes"></div></div>`).join("");
+   <input type="number" min="0" id="${esc(p.id)}-dh"> <label><input type="checkbox" id="${esc(p.id)}-dhx"> can't tell</label></div>
+ <div class="q"><b>Notes</b><br><input type="text" id="${esc(p.id)}-notes"></div></div>`).join("");
 document.getElementById("sign").innerHTML = radios("sign", signChoices);
 function save() {
-  const r = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value || null;
+  const r = n => (document.querySelector(`input[name="${CSS.escape(n)}"]:checked`) || {}).value || null;
   const num = (id) => document.getElementById(id + "x").checked || document.getElementById(id).value === "" ? null : +document.getElementById(id).value;
   const out = {pumps: {}, sign: r("sign"), extra_pumps: +document.getElementById("extra").value,
                notes: document.getElementById("notes").value, answered: new Date().toISOString()};
@@ -727,13 +730,13 @@ def simple_page(spec, out_html, photos, unassigned_sign=None, sign_photos=()):
     tag = unassigned_sign[0] if unassigned_sign else ""
     onclick = ('onclick="window.open().document.write(\'<img src=&quot;\'+this.src+\'&quot; '
                'style=&quot;max-width:100%&quot;>\')"')
-    html = (SIMPLE_HTML.replace("__PUMPS__", json.dumps(pumps).replace("</", "<\\/"))
-            .replace("__SIGNTAG__", tag)
-            .replace("__SIGNHINT__", f"The magenta box is the {tag} sign. The pumps it could belong to are boxed and named "
-                     "in other colours. A sign usually stands at the pump it names." if sign_photos else "")
+    page = (SIMPLE_HTML.replace("__PUMPS__", json.dumps(pumps).replace("</", "<\\/"))
+            .replace("__SIGNTAG__", html.escape(tag))
+            .replace("__SIGNHINT__", html.escape(f"The magenta box is the {tag} sign. The pumps it could belong to are "
+                     "boxed and named in other colours. A sign usually stands at the pump it names.") if sign_photos else "")
             .replace("__SIGNPHOTOS__", "".join(f'<img src="{_data_uri(f)}" {onclick}>' for f in sign_photos))
-            .replace("__SIGNQ__", q).replace("__SIGNCHOICES__", json.dumps(opts)))
-    Path(out_html).write_text(html)
+            .replace("__SIGNQ__", html.escape(q)).replace("__SIGNCHOICES__", json.dumps(opts).replace("</", "<\\/")))
+    Path(out_html).write_text(page)
     return Path(out_html)
 
 
@@ -963,15 +966,17 @@ Press <b>Download answers.json</b> at the end.</div>
 <p><button onclick="save()">Download answers.json</button></p>
 <script>
 const items = __ITEMS__, KINDS = __KINDS__;
+// tags and types are model-read text: escaped before they reach markup or attributes
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const open_ = "window.open().document.write('<img src=&quot;'+this.src+'&quot; style=&quot;max-width:100%&quot;>')";
-document.getElementById("cards").innerHTML = items.map(it => `<div class="card"><img src="${it.photo}" onclick="${open_}">
- <div><h2>${it.id}</h2><p style="color:#666">first guess: ${it.type}</p>
- <div class="q"><b>What is in the box?</b><br>${KINDS.map(k => `<label><input type="radio" name="${it.id}" value="${k}"> ${k}</label>`).join("<br>")}</div>
- <div class="q"><b>Same as card</b> <input type="text" id="${it.id}-same" style="width:80px" placeholder="e.g. Q3"></div></div></div>`).join("");
+document.getElementById("cards").innerHTML = items.map(it => `<div class="card"><img src="${esc(it.photo)}" onclick="${open_}">
+ <div><h2>${esc(it.id)}</h2><p style="color:#666">first guess: ${esc(it.type)}</p>
+ <div class="q"><b>What is in the box?</b><br>${KINDS.map(k => `<label><input type="radio" name="${esc(it.id)}" value="${esc(k)}"> ${esc(k)}</label>`).join("<br>")}</div>
+ <div class="q"><b>Same as card</b> <input type="text" id="${esc(it.id)}-same" style="width:80px" placeholder="e.g. Q3"></div></div></div>`).join("");
 function save() {
   const out = {items: {}, missing: +document.getElementById("missing").value, notes: document.getElementById("notes").value,
                answered: new Date().toISOString()};
-  for (const it of items) out.items[it.id] = {kind: (document.querySelector(`input[name="${it.id}"]:checked`) || {}).value || null,
+  for (const it of items) out.items[it.id] = {kind: (document.querySelector(`input[name="${CSS.escape(it.id)}"]:checked`) || {}).value || null,
                                               same_as: document.getElementById(it.id + "-same").value.trim().toUpperCase() || null};
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], {type: "application/json"}));
@@ -996,9 +1001,9 @@ def equipment_page(e57, items, tree, out_html, area="", half=0.3):
         path = Path(out_html).parent / f"card_{it['id']}.jpg"
         im.save(path, quality=88)
         cards.append({"id": it["id"], "type": it.get("type"), "photo": _data_uri(path, max_side=900)})
-    html = (EQUIP_HTML.replace("__AREA__", area).replace("__KINDS__", json.dumps(EQUIP_KINDS))
+    page = (EQUIP_HTML.replace("__AREA__", html.escape(area)).replace("__KINDS__", json.dumps(EQUIP_KINDS))
             .replace("__ITEMS__", json.dumps(cards).replace("</", "<\\/")))
-    Path(out_html).write_text(html)
+    Path(out_html).write_text(page)
     return Path(out_html), len(cards)
 
 
@@ -1014,15 +1019,17 @@ Press <b>Download answers.json</b> at the end.</div>
 <div id="cards"></div><p><button onclick="save()">Download answers.json</button></p>
 <script>
 const cards = __CARDS__;
+// tags and types are model-read text: escaped before they reach markup or attributes
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const open_ = "window.open().document.write('<img src=&quot;'+this.src+'&quot; style=&quot;max-width:100%&quot;>')";
-const radios = (n, o) => o.map(x => `<label><input type="radio" name="${n}" value="${x}"> ${x}</label>`).join(" &nbsp; ");
-document.getElementById("cards").innerHTML = cards.map(c => `<div class="card"><h2>${c.tag}</h2>
- ${c.photos.map(p => `<img src="${p}" onclick="${open_}">`).join("")}
+const radios = (n, o) => o.map(x => `<label><input type="radio" name="${esc(n)}" value="${esc(x)}"> ${esc(x)}</label>`).join(" &nbsp; ");
+document.getElementById("cards").innerHTML = cards.map(c => `<div class="card"><h2>${esc(c.tag)}</h2>
+ ${c.photos.map(p => `<img src="${esc(p)}" onclick="${open_}">`).join("")}
  <div class="q"><b>Is the label in the green box painted on, or hung on, the item in the magenta box?</b><br>${radios(c.tag + "-on", ["yes", "no", "can't tell"])}</div>
  <div class="q"><b>How much of that item does the magenta box cover?</b><br>${radios(c.tag + "-cover", ["the whole item", "only part of it", "a different item", "can't tell"])}</div>
- <div class="q"><b>Notes</b> <input type="text" id="${c.tag}-notes" style="width:700px"></div></div>`).join("");
+ <div class="q"><b>Notes</b> <input type="text" id="${esc(c.tag)}-notes" style="width:700px"></div></div>`).join("");
 function save() {
-  const r = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value || null;
+  const r = n => (document.querySelector(`input[name="${CSS.escape(n)}"]:checked`) || {}).value || null;
   const out = {tags: {}, answered: new Date().toISOString()};
   for (const c of cards) out.tags[c.tag] = {on: r(c.tag + "-on"), cover: r(c.tag + "-cover"), notes: document.getElementById(c.tag + "-notes").value};
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], {type: "application/json"}));
@@ -1059,12 +1066,12 @@ def tag_page(e57, g, tags, tree, out_html, area=""):
             dist = np.linalg.norm(centre - np.asarray(v["position"]))
             fov = float(np.clip(2 * np.degrees(np.arctan2(span, dist)), 30, 90))
             im = look_at(v, (centre + s) / 2, fov, 1000, mark=box, marks=[(label, (0, 200, 0), None)], mark_width=6)
-            path = Path(out_html).parent / f"tag_{n.tag.replace(' ', '')}_{k}.jpg"
+            path = Path(out_html).parent / f"tag_{re.sub(r'[^A-Za-z0-9_-]', '', n.tag)}_{k}.jpg"   # a tag is read text
             im.save(path, quality=88)
             photos.append(_data_uri(path, max_side=1000))
         cards.append({"tag": n.tag, "photos": photos})
-    html = TAG_HTML.replace("__AREA__", area).replace("__CARDS__", json.dumps(cards).replace("</", "<\\/"))
-    Path(out_html).write_text(html)
+    page = TAG_HTML.replace("__AREA__", html.escape(area)).replace("__CARDS__", json.dumps(cards).replace("</", "<\\/"))
+    Path(out_html).write_text(page)
     return Path(out_html), len(cards)
 
 
