@@ -4,8 +4,11 @@ predictions for the held-out test scenes. No public weights: every public pretra
 checkpoint we know of traces back to datasets licensed for non-commercial research only, so the
 backbone learns from your scans alone.
 
-Runs inside the public PyTorch 2.5.1 / CUDA 12.4 training image (the stack Sonata documents). Pointcept
-(MIT) is shipped in the source tarball at a pinned commit; its native ops are built here. Only the
+Runs inside the public PyTorch 2.15 / CUDA 13.4 training image (IMAGE in sm.py). Pointcept (MIT) is
+shipped in the source tarball at a pinned commit; its native ops (pointops) are built here.
+torch_scatter and torch_cluster have no build for this PyTorch, so the tarball carries plain-PyTorch
+stand-ins for the parts Pointcept uses (pidtwin/scan/serve/compat), and peft is imported only for LoRA,
+which this recipe does not use. Only the
 modules and datasets PTv3 and Sonata need are imported, so the optional backbones' extensions and
 the other datasets' readers (open3d, nuscenes, ...) are not needed. This file runs without pidtwin.
 
@@ -23,6 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 POINTCEPT = HERE / "Pointcept"
+COMPAT = HERE / "compat"         # torch_scatter and torch_cluster stand-ins (sm.py ships them)
 DATA = Path(os.environ.get("SM_CHANNEL_TRAIN", "/opt/ml/input/data/train")) / "scenes"
 OUT = Path(os.environ.get("SM_MODEL_DIR", "/opt/ml/model"))
 # optional channel "pretrain": an earlier job's model.tar.gz, whose pretrain.pth seeds fine-tuning
@@ -30,13 +34,23 @@ PRETRAINED = Path(os.environ.get("SM_CHANNEL_PRETRAIN", "/opt/ml/input/data/pret
 EXP = Path("/opt/ml/exp")
 CLASSES = ["ground", "structure", "pipe", "valve", "instrument", "pump", "vessel"]   # train.CLASSES
 
-# versions that keep the image's numpy 1.26.4, which its sagemaker and numba packages need (plyfile
-# 1.1 needs numpy 2), and numpy itself so no pin can replace it; scipy and packaging come with the
-# image (IMAGE in sm.py), pinned by its tag
-PIP = ["spconv-cu124==2.3.8", "timm==1.0.32", "addict==2.4.0", "einops==0.8.2", "tensorboardx==2.6.5",
-       "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.0.3", "peft==0.15.2", "transformers==4.50.3",
-       "wandb==0.31.3", "ftfy==6.3.1", "regex==2026.12.10", "numpy==1.26.4"]
-PYG = "https://data.pyg.org/whl/torch-2.5.0+cu124.html"
+# resolved against the image's own packages, with its numpy pinned too so no pin can replace it;
+# torch, scipy, einops and packaging come with the image, pinned by its tag. spconv has no CUDA 13
+# build: the CUDA 12.6 wheel carries its own kernels, which the newer driver runs.
+PIP = ["spconv-cu126==2.3.8", "cumm-cu126==0.7.11", "timm==1.0.32", "addict==2.4.0", "tensorboardx==2.6.5",
+       "yapf==0.43.0", "termcolor==3.4.0", "plyfile==1.1.5", "wandb==0.31.3", "ftfy==6.3.1",
+       "regex==2026.12.10", "numpy==2.5.5"]
+# as pidtwin.scan.serve: Pointcept's models/default.py imports peft (and transformers) for LoRA only
+PEFT_IMPORT = "from peft import LoraConfig, get_peft_model\n"
+LAZY_PEFT = """def LoraConfig(*args, **kwargs):  # pidtwin.scan.train: peft only when a config asks for LoRA
+    from peft import LoraConfig
+    return LoraConfig(*args, **kwargs)
+
+
+def get_peft_model(*args, **kwargs):
+    from peft import get_peft_model
+    return get_peft_model(*args, **kwargs)
+"""
 
 MODELS_INIT = '''from .builder import build_model
 from .default import DefaultSegmentor, DefaultSegmentorV2
@@ -203,13 +217,24 @@ def train(*args, env=None):
     subprocess.run(["python", "tools/train.py", *map(str, args)], check=True, cwd=POINTCEPT, env=_env(env))  # nosec B603 B607
 
 
+def _nvidia_includes():
+    import glob
+    import site
+    return sorted({d for root in site.getsitepackages()
+                   for d in glob.glob(os.path.join(root, "nvidia", "**", "include"), recursive=True)})
+
+
 def setup():
     pip_install(*PIP)
-    pip_install("torch-scatter==2.1.2+pt25cu124", "torch-cluster==1.6.3+pt25cu124", "-f", PYG)
     env = dict(os.environ, TORCH_CUDA_ARCH_LIST="8.6;8.9", MAX_JOBS="4")  # A10G (ml.g5), L4 (ml.g6)
+    # the image has the CUDA compiler and runtime headers; cuSPARSE's and the other libraries' come with
+    # torch's nvidia-* wheels, under site-packages/nvidia/
+    env["CPATH"] = os.pathsep.join(_nvidia_includes() + [env.get("CPATH", "")])
     pip_install("--no-build-isolation", "./libs/pointops", cwd=POINTCEPT, env=env)
     (POINTCEPT / "pointcept/models/__init__.py").write_text(MODELS_INIT)
     (POINTCEPT / "pointcept/datasets/__init__.py").write_text(DATASETS_INIT)
+    default = POINTCEPT / "pointcept/models/default.py"
+    default.write_text(default.read_text().replace(PEFT_IMPORT, LAZY_PEFT, 1))
 
 
 def write_cfg(name, cfg):
@@ -222,7 +247,8 @@ def write_cfg(name, cfg):
 
 def run(name, cfg):
     save = EXP / name
-    env = dict(os.environ, PYTHONPATH=str(POINTCEPT), PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(POINTCEPT), str(COMPAT)]),
+               PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
     train("--config-file", write_cfg(name, cfg), "--num-gpus", 1, "--options", f"save_path={save}", env=env)
     return save
 
@@ -268,7 +294,14 @@ def main():
         shutil.copy(weight, OUT / "pretrain.pth")
         shutil.copy(pre / "train.log", OUT / "pretrain.log")
     seg = run("semseg", semseg_cfg(a, weight))
-    shutil.copy(seg / "model/model_best.pth", OUT / "model.pth")
+    # the weights alone: the endpoint needs no optimizer, scheduler or scaler state (a third the size)
+    import numpy as np
+    import torch
+    # plain values only, plus the numpy scalar Pointcept saves its best metric as (as the endpoint loads)
+    torch.serialization.add_safe_globals(
+        [np.dtype, np._core.multiarray.scalar] + [type(np.dtype(t)) for t in (np.float64, np.float32, np.int64, np.int32)])
+    best = torch.load(seg / "model/model_best.pth", map_location="cpu", weights_only=True)
+    torch.save({"state_dict": best["state_dict"]}, OUT / "model.pth")
     (OUT / "model.json").write_text(json.dumps(serving_config(), indent=1))
     shutil.copy(seg / "train.log", OUT / "semseg.log")
     (OUT / "pred").mkdir(exist_ok=True)

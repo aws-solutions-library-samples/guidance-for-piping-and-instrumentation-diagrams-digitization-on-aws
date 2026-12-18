@@ -67,7 +67,7 @@ export function pythonBundle(opts: PythonBundleOptions): { path: string; options
             }
             execFileSync('uv', [
               'pip', 'install', '--quiet',
-              '--python-platform', 'aarch64-manylinux2014',
+              '--python-platform', 'aarch64-manylinux_2_34', // Amazon Linux 2023 (glibc 2.34), as Lambda and AgentCore on Python 3.13
               '--python-version', PYTHON_VERSION,
               '--only-binary=:all:',
               '--target', outputDir,

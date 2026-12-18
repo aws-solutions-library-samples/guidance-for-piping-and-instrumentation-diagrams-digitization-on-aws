@@ -1,7 +1,9 @@
-"""SageMaker inference handler for a Point Transformer V3 segmentation model (Pointcept, MIT), keeping
-the request/response contract of pidtwin.scan.model. Runs inside the PyTorch inference image from
-model.tar.gz (pidtwin.scan.serve.package): model.pth, model.json, and code/ with this file,
-requirements.txt and a Pointcept snapshot. It imports nothing from pidtwin.
+"""Inference for a Point Transformer V3 segmentation model (Pointcept, MIT), keeping the
+request/response contract of pidtwin.scan.model: model_fn, input_fn, predict_fn and output_fn, which
+serve_app.py's Ray Serve application calls. Runs inside the endpoint's Ray Serve image from
+model.tar.gz (pidtwin.scan.serve.package): model.pth, model.json, config.yaml, and code/ with this
+file, serve_app.py, requirements.txt, the torch_scatter and torch_cluster stand-ins and a Pointcept
+snapshot. It imports nothing from pidtwin.
 
 model.json: {"model": <Pointcept model config>, "classes": [...], "grid": 0.03,
              "tile": 12.0, "margin": 1.0, "rotations": 4, "normals": "canonical"}

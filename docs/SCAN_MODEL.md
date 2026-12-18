@@ -79,9 +79,10 @@ classified copy uses the LAS classes listed in [Findings in the viewer](SDMA_CON
 plus 2 for ground and 70 for structure. Other class names take 71 upwards, in the model's order.
 
 A point segmentation model that keeps this contract can run on any SageMaker async endpoint.
-`pidtwin.scan.serve` serves Point Transformer V3 checkpoints. For another architecture, write a
-SageMaker inference handler that reads the request and writes the response, as
-`pidtwin/src/pidtwin/scan/serve/inference.py` does.
+`pidtwin.scan.serve` serves Point Transformer V3 checkpoints on the AWS Deep Learning Containers Ray
+Serve image for SageMaker (PyTorch 2.15, CUDA 13). For another architecture, replace the functions in
+`pidtwin/src/pidtwin/scan/serve/inference.py`, which read the request and write the response;
+`serve_app.py` serves whatever they return.
 
 ## Choosing whose items a scan uses
 
@@ -123,7 +124,9 @@ large scan:
    ```
 
 2. Package the checkpoint. This bundles Pointcept's Python sources (MIT), fetched from GitHub at a
-   pinned commit, with the handler:
+   pinned commit, with the Ray Serve application that runs the model. `torch_scatter` and
+   `torch_cluster` have no build for the image's PyTorch, so the archive carries small plain-PyTorch
+   stand-ins for the parts Pointcept uses (`pidtwin/src/pidtwin/scan/serve/compat/`):
 
    ```bash
    cd pidtwin
@@ -146,7 +149,8 @@ large scan:
    `Creating` until it fails, and only then can it be deleted.
    Deploying again under the same name replaces the model in place. The first start takes about ten
    minutes, because the endpoint installs `spconv` and the other packages in
-   `pidtwin/src/pidtwin/scan/serve/requirements.txt`.
+   `pidtwin/src/pidtwin/scan/serve/requirements.txt`. The image's CUDA 13 needs a GPU of the Turing
+   generation or later (T4, A10G, L4 and newer), and the SageMaker inference AMI that `deploy` selects.
 
 To remove it, run `pidtwin scan model delete scan-segmentation`, then set `endpointName` back to null
 and deploy.
@@ -199,7 +203,8 @@ Points neither source names are left unlabelled, not counted as background. See
    `run/model.json`, as above.
 
 The role can reach one prefix (`pidtwin-pointseg/`) of the account's SageMaker bucket, the
-training-job logs, and the public PyTorch training image.
+training-job logs, and the public PyTorch 2.15 training image. If you created the role with an
+earlier version, run `pidtwin scan train role` again: it updates the role's policy.
 
 ## Configuration
 

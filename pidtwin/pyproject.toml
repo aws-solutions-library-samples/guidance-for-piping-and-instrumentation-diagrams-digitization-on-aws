@@ -28,5 +28,5 @@ pidtwin = "pidtwin.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-# the model endpoint's requirements (pidtwin.scan.serve.package puts it in model.tar.gz)
-"pidtwin.scan.serve" = ["requirements.txt"]
+# the model endpoint's requirements, Ray Serve config and stand-ins (pidtwin.scan.serve.package puts them in model.tar.gz)
+"pidtwin.scan.serve" = ["requirements.txt", "config.yaml", "compat/*.py"]

@@ -1,0 +1,5 @@
+# Ray Serve application for the endpoint (serve_app.py); the image's SageMaker entry point runs it
+applications:
+  - name: segmentation
+    route_prefix: /
+    import_path: serve_app:app

@@ -17,10 +17,12 @@ def fake_pointcept(path):
     """A GitHub-style Pointcept tarball, as in test_serve."""
     import io
     with tarfile.open(path, "w:gz") as tar:
-        for name in ("Pointcept-abc/LICENSE", "Pointcept-abc/pointcept/models/builder.py",
-                     "Pointcept-abc/libs/pointops/setup.py"):
+        for name, body in {"Pointcept-abc/LICENSE": b"", "Pointcept-abc/pointcept/models/builder.py": b"",
+                           "Pointcept-abc/pointcept/models/default.py": b"from peft import LoraConfig, get_peft_model\n",
+                           "Pointcept-abc/libs/pointops/setup.py": b""}.items():
             info = tarfile.TarInfo(name)
-            tar.addfile(info, io.BytesIO(b""))
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
 
 
 def site():
@@ -99,7 +101,8 @@ class Job(unittest.TestCase):
             (Path(d) / "src.tar.gz").write_bytes(raw)
             with tarfile.open(Path(d) / "src.tar.gz") as tar:
                 names = set(tar.getnames())
-        self.assertLessEqual({"job.py", "Pointcept/LICENSE", "Pointcept/libs/pointops/setup.py"}, names)
+        self.assertLessEqual({"job.py", "Pointcept/LICENSE", "Pointcept/libs/pointops/setup.py",
+                              "compat/torch_scatter.py", "compat/torch_cluster.py"}, names)
 
 
 if __name__ == "__main__":

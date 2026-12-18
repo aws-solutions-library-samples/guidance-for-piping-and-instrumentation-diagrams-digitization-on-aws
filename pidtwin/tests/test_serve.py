@@ -20,6 +20,8 @@ def fake_pointcept(path):
     with tarfile.open(path, "w:gz") as tar:
         for name, body in {"Pointcept-abc/LICENSE": b"MIT", "Pointcept-abc/pointcept/models/builder.py": b"",
                            "Pointcept-abc/pointcept/models/__init__.py": b"from .octformer import *",
+                           "Pointcept-abc/pointcept/models/default.py":
+                               b"import torch\nfrom peft import LoraConfig, get_peft_model\nX = 1\n",
                            "Pointcept-abc/pointcept/models/point_transformer_v3/__init__.py": b"from .m3 import *",
                            "Pointcept-abc/libs/pointops/setup.py": b"", "Pointcept-abc/configs/x.py": b""}.items():
             info = tarfile.TarInfo(name)
@@ -45,10 +47,17 @@ class Package(unittest.TestCase):
         with tarfile.open(out) as tar:
             names = set(tar.getnames())
             init = tar.extractfile("code/Pointcept/pointcept/models/__init__.py").read().decode()
-        self.assertLessEqual({"model.pth", "model.json", "code/inference.py", "code/requirements.txt",
+            default = tar.extractfile("code/Pointcept/pointcept/models/default.py").read().decode()
+            reqs = tar.extractfile("code/requirements.txt").read().decode()
+        self.assertLessEqual({"model.pth", "model.json", "config.yaml", "code/serve_app.py", "code/inference.py",
+                              "code/requirements.txt", "code/torch_scatter.py", "code/torch_cluster.py",
                               "code/Pointcept/LICENSE", "code/Pointcept/pointcept/models/builder.py"}, names)
         self.assertFalse(any("libs/" in n or "configs/" in n for n in names))   # no native ops, no configs
         self.assertNotIn("octformer", init)
+        self.assertNotIn("from peft import", default.split("def LoraConfig")[0])   # peft only inside LoRA
+        self.assertIn("X = 1", default)
+        self.assertNotIn("peft", reqs)
+        self.assertNotIn("transformers", reqs)
 
     def test_a_config_must_name_its_classes_and_grid(self):
         with self.assertRaises(ValueError):
@@ -144,6 +153,10 @@ class Deploy(unittest.TestCase):
         self.assertEqual([(p["InstanceType"], p["Priority"]) for p in variant["InstancePools"]],
                          [("ml.g5.xlarge", 1), ("ml.g6.xlarge", 2)])
         self.assertNotIn("InstanceType", variant)
+        self.assertEqual(variant["InferenceAmiVersion"], serve.INFERENCE_AMI)          # CUDA 13 needs its driver
+        container = calls["create_model"][0]["PrimaryContainer"]
+        self.assertIn("/ray:serve-ml-sagemaker-cuda", container["Image"])
+        self.assertEqual(container["Environment"]["RAYSERVE_BACKEND_TIMEOUT"], "3600")
         async_cfg = calls["create_endpoint_config"][0]["AsyncInferenceConfig"]["OutputConfig"]
         self.assertEqual(async_cfg["S3OutputPath"], "s3://out/model-io/out/")
         self.assertEqual(calls["register_scalable_target"][0]["MinCapacity"], 0)
@@ -156,3 +169,43 @@ class Deploy(unittest.TestCase):
         s, calls = self.session(reject_pools=True)
         serve.deploy("model.tar.gz", "seg", session=s)
         self.assertEqual(calls["create_endpoint_config"][-1]["ProductionVariants"][0]["InstanceType"], "ml.g5.xlarge")
+
+
+class RayApp(unittest.TestCase):
+    """serve_app.py as a Ray replica runs it: from an extracted model.tar.gz, in a fresh process state."""
+
+    def test_the_replica_loads_inference_and_finds_pointcept(self):
+        d = Path(tempfile.mkdtemp())
+        fake_pointcept(d / "pointcept.tar.gz")
+        (d / "model.pth").write_bytes(b"weights")
+        cfg = d / "model.json"
+        cfg.write_text(json.dumps({"model": {"type": "DefaultSegmentorV2", "num_classes": 2},
+                                   "classes": ["ground", "pipe"], "grid": 0.03}))
+        serve.package(d / "model.pth", cfg, d / "model.tar.gz", pointcept_archive=d / "pointcept.tar.gz")
+        model_dir = d / "model"
+        with tarfile.open(d / "model.tar.gz") as tar:
+            tar.extractall(model_dir, filter="data")
+        ray, ray_serve = types.ModuleType("ray"), types.ModuleType("ray.serve")
+        ray_serve.deployment = lambda **_: (lambda cls: types.SimpleNamespace(cls=cls, bind=lambda: cls))
+        ray.serve = ray_serve
+        starlette = {n: types.ModuleType(n) for n in ("starlette", "starlette.requests", "starlette.responses")}
+        starlette["starlette.requests"].Request = object
+        starlette["starlette.responses"].PlainTextResponse = starlette["starlette.responses"].Response = object
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        saved = list(sys.path)
+        try:
+            with mock.patch.dict(sys.modules, {"ray": ray, "ray.serve": ray_serve, "torch": torch, **starlette}), \
+                    mock.patch.dict("os.environ", {"SM_MODEL_DIR": str(model_dir)}):
+                spec = importlib.util.spec_from_file_location("serve_app_test", model_dir / "code" / "serve_app.py")
+                app = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(app)
+                inference = app._inference()
+                self.assertTrue(callable(inference.predict_fn))
+                found = importlib.util.find_spec("pointcept")
+                self.assertTrue(str(model_dir / "code" / "Pointcept") in str(found.submodule_search_locations))
+                self.assertIsNotNone(importlib.util.find_spec("torch_scatter"))             # code/ stand-in
+        finally:
+            sys.path[:] = saved
+            for name in [n for n in sys.modules if n == "pointcept" or n.startswith("pointcept.")]:
+                del sys.modules[name]

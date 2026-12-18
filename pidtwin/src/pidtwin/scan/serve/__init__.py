@@ -7,8 +7,10 @@ handler; it only has to keep the request/response contract in pidtwin.scan.model
   pidtwin scan model deploy model.tar.gz --name NAME [--stack PNIDDigitization] [--instance ml.g5.xlarge,ml.g6.xlarge]
   pidtwin scan model delete NAME
 
-package bundles the checkpoint, its model.json, this package's inference.py and requirements.txt, and
-Pointcept's Python sources (MIT) at POINTCEPT_COMMIT, fetched from GitHub. deploy uploads it to the
+package bundles the checkpoint, its model.json, the Ray Serve application (config.yaml, serve_app.py,
+inference.py), requirements.txt, the compat/ stand-ins for torch_scatter and torch_cluster, and
+Pointcept's Python sources (MIT) at POINTCEPT_COMMIT, fetched from GitHub. The endpoint runs the AWS
+Deep Learning Containers Ray Serve image for SageMaker (IMAGE: PyTorch 2.15, CUDA 13.0). deploy uploads it to the
 stack's model-io/ prefix and creates the model, an async endpoint config that writes its responses back
 there, the endpoint, and scaling to zero instances when idle; the stack (scan.model.endpointName set)
 provides the endpoint's role. Then set scan.model.endpointName to NAME, if not already, and deploy.
@@ -23,7 +25,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 POINTCEPT_COMMIT = "77f87abe69bf098ebccf3e9b08400963954af6ac"
 POINTCEPT_URL = "https://github.com/Pointcept/Pointcept/archive/{commit}.tar.gz"
-IMAGE = "763104351884.dkr.ecr.{region}.amazonaws.com/pytorch-inference:2.5.1-gpu-py311-cu124-ubuntu22.04-sagemaker"
+IMAGE = "763104351884.dkr.ecr.{region}.amazonaws.com/ray:serve-ml-sagemaker-cuda-v2.0.1"
+# the image's CUDA 13 needs a newer NVIDIA driver than the default SageMaker host AMI's
+INFERENCE_AMI = "al2-ami-sagemaker-inference-gpu-3-1"
 # GPU instances in the order deploy tries them (A10G, then L4): either is often short of capacity
 INSTANCES = "ml.g5.xlarge,ml.g6.xlarge"
 # the models package imports every backbone, and their optional extensions; PTv3 needs these only
@@ -35,6 +39,18 @@ from .point_transformer_v3.point_transformer_v3m2_sonata import *
 PTV3_INIT = "from .point_transformer_v3m2_sonata import *\n"
 # models.modules needs HookBase only; the evaluator hooks import pointops, a compiled extension
 HOOKS_INIT = "from .builder import HOOKS, build_hooks\nfrom .default import HookBase\n"
+# default.py imports peft (and so transformers) for LoRA fine-tuning only; serving never uses it, so the
+# endpoint imports them only if a config asks for LoRA, and installs neither
+PEFT_IMPORT = "from peft import LoraConfig, get_peft_model\n"
+LAZY_PEFT = """def LoraConfig(*args, **kwargs):  # pidtwin.scan.serve: peft only when a config asks for LoRA
+    from peft import LoraConfig
+    return LoraConfig(*args, **kwargs)
+
+
+def get_peft_model(*args, **kwargs):
+    from peft import get_peft_model
+    return get_peft_model(*args, **kwargs)
+"""
 REQUIRED = ("model", "classes", "grid")
 
 
@@ -73,6 +89,10 @@ def pointcept_sources(commit=POINTCEPT_COMMIT, archive=None):
     out["pointcept/models/__init__.py"] = MODELS_INIT.encode()
     out["pointcept/models/point_transformer_v3/__init__.py"] = PTV3_INIT.encode()
     out["pointcept/engines/hooks/__init__.py"] = HOOKS_INIT.encode()
+    default = out["pointcept/models/default.py"].decode()
+    if PEFT_IMPORT not in default:
+        raise ValueError(f"Pointcept {commit}: models/default.py no longer imports peft as expected")
+    out["pointcept/models/default.py"] = default.replace(PEFT_IMPORT, LAZY_PEFT, 1).encode()
     return out
 
 
@@ -87,8 +107,11 @@ def package(checkpoint, config, output, pointcept_archive=None):
     with tarfile.open(output, "w:gz") as tar:
         tar.add(checkpoint, arcname="model.pth")
         _add_bytes(tar, "model.json", json.dumps(cfg, indent=1).encode())
-        for f in ("inference.py", "requirements.txt"):
+        tar.add(HERE / "config.yaml", arcname="config.yaml")
+        for f in ("serve_app.py", "inference.py", "requirements.txt"):
             tar.add(HERE / f, arcname=f"code/{f}")
+        for f in sorted((HERE / "compat").glob("*.py")):              # importable as torch_scatter, torch_cluster
+            tar.add(f, arcname=f"code/{f.name}")
         for rel, data in pointcept_sources(archive=pointcept_archive).items():
             _add_bytes(tar, f"code/Pointcept/{rel}", data)
     return output
@@ -106,6 +129,7 @@ def _variant(model, instances):
     """The endpoint config's variant: one instance type, or instance pools tried in the order given
     (InstancePools), each for up to 15 minutes, when capacity for one type is short."""
     v = {"VariantName": "AllTraffic", "ModelName": model, "InitialInstanceCount": 1,
+         "InferenceAmiVersion": INFERENCE_AMI,
          # installing requirements.txt at start-up takes a few minutes
          "ContainerStartupHealthCheckTimeoutInSeconds": 1800, "ModelDataDownloadTimeoutInSeconds": 1800}
     if len(instances) == 1:
@@ -134,10 +158,9 @@ def deploy(archive, name, stack="PNIDDigitization", instance=INSTANCES, max_inst
     model = f"{name}-{stamp}"
     sm.create_model(ModelName=model, ExecutionRoleArn=out["ScanModelRoleArn"], Tags=tag_list, PrimaryContainer={
         "Image": IMAGE.format(region=region), "ModelDataUrl": f"s3://{bucket}/{key}",
-        "Environment": {"SAGEMAKER_PROGRAM": "inference.py", "SAGEMAKER_SUBMIT_DIRECTORY": "/opt/ml/model/code",
-                        # a scan's request is tens of MB, and a large one takes minutes
-                        "TS_MAX_REQUEST_SIZE": "1000000000", "TS_MAX_RESPONSE_SIZE": "1000000000",
-                        "TS_DEFAULT_RESPONSE_TIMEOUT": "3600", "SAGEMAKER_MODEL_SERVER_TIMEOUT": "3600"}})
+        # a large scan takes minutes: the adapter's wait for Ray Serve, 300 s by default, matches the
+        # async invocation timeout (scan.model.timeoutMinutes, at most 60)
+        "Environment": {"RAYSERVE_BACKEND_TIMEOUT": "3600"}})
     instances = [t.strip() for t in instance.split(",") if t.strip()]
     async_cfg = {"OutputConfig": {"S3OutputPath": f"{io_uri}out/", "S3FailurePath": f"{io_uri}failed/"},
                  "ClientConfig": {"MaxConcurrentInvocationsPerInstance": 1}}
