@@ -4,7 +4,6 @@ Each page's own script runs in Node against a small stand-in for the DOM that re
 assigned to innerHTML; a tag that is an HTML payload must appear there escaped, never as markup.
 """
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -30,7 +29,7 @@ globalThis.URL = {createObjectURL() {}}; globalThis.Blob = class {};
 
 def run_page(page):
     """The strings the page's script assigns to innerHTML when it loads."""
-    script = re.findall(r"<script>(.*?)</script>", page, re.S)[-1]
+    script = page.rsplit("<script>", 1)[1].split("</script>", 1)[0]       # the page's own (last) script
     with tempfile.TemporaryDirectory() as d:
         js = Path(d) / "page.js"
         js.write_text(DOM + script + "\nconsole.log(JSON.stringify(sinks));\n")
